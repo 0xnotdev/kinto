@@ -373,6 +373,13 @@ async def test_31_eps_burst_preserves_dispatch_input_order_and_focus(
 
     def append_burst() -> None:
         writer = ensure_profile_db(profile_dir / "kin.db")
+        # This gate measures whether the live TUI can preserve input while it
+        # consumes a 31+ EPS event burst.  Do not let shared-runner fsync
+        # latency throttle the synthetic producer below the workload the test
+        # is meant to apply.  Event validation, encryption, audit writes,
+        # ordering, commits, and the Arena's independent reader all remain on
+        # their production paths.
+        writer.execute("PRAGMA synchronous = OFF")
         burst_timing["start"] = time.perf_counter()
         try:
             for index in range(burst_count):
