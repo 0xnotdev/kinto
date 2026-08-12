@@ -68,6 +68,8 @@ def test_release_build_requires_clean_signed_tag_and_writes_sha256_manifest():
     assert "status --porcelain" in script
     assert "describe --tags --exact-match" in script
     assert "verify-tag" in script
+    assert '$tag = $null' in script
+    assert '$tagVerified = $false' in script
     assert "Get-FileHash -Algorithm SHA256" in script
     assert "SHA256SUMS" in script
 

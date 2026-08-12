@@ -8,10 +8,21 @@ $nodeRoot = Join-Path $repoRoot 'kin-node'
 $relayRoot = Join-Path $repoRoot 'kin-relay'
 
 if ((git -C $repoRoot status --porcelain)) { throw 'Release builds require a clean checkout.' }
-$tag = git -C $repoRoot describe --tags --exact-match 2>$null
+$tag = $null
+try {
+    $tag = git -C $repoRoot describe --tags --exact-match 2>$null
+} catch {
+    $tag = $null
+}
 if ($tag -ne "v$Version") { throw "Checkout must be exactly at tag v$Version." }
-git -C $repoRoot verify-tag $tag
-if ($LASTEXITCODE -ne 0) { throw "Tag $tag is not signed by a trusted release key." }
+$tagVerified = $false
+try {
+    git -C $repoRoot verify-tag $tag 2>$null
+    $tagVerified = $LASTEXITCODE -eq 0
+} catch {
+    $tagVerified = $false
+}
+if (-not $tagVerified) { throw "Tag $tag is not signed by a trusted release key." }
 
 New-Item -ItemType Directory -Force -Path $releaseRoot | Out-Null
 python -m build --outdir $releaseRoot $nodeRoot
