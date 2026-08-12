@@ -370,7 +370,14 @@ def test_cli_session_list_100_sessions_20_agents_under_two_seconds(
 def test_m6_named_scriptable_commands_expose_json_and_plain_contracts(
     command: list[str],
 ) -> None:
-    result = CliRunner().invoke(app, [*command, "--help"])
+    # Rich help rendering depends on the detected terminal width.  Pin it so
+    # CI and local non-TTY captures exercise the same complete option table.
+    result = CliRunner().invoke(
+        app,
+        [*command, "--help"],
+        color=False,
+        terminal_width=160,
+    )
     assert result.exit_code == 0, result.stdout
     assert "--json" in result.stdout
     assert "--plain" in result.stdout

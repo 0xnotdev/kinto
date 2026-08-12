@@ -12,6 +12,7 @@ from kin.version import KIN_VERSION, V11_PROTOCOL_VERSION
 
 ROOT = Path(__file__).resolve().parents[2]
 NODE_ROOT = ROOT / "kin-node"
+RELAY_ROOT = ROOT / "kin-relay"
 
 
 def test_release_version_and_user_entrypoints_are_v11():
@@ -31,6 +32,11 @@ def test_release_version_and_user_entrypoints_are_v11():
         "kin-tui": "kin.tui.__main__:main",
     }
     assert all("==" in dependency for dependency in metadata["project"]["dependencies"])
+
+    relay_metadata = tomllib.loads((RELAY_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    relay_dependencies = relay_metadata["project"]["dependencies"]
+    assert "cryptography==50.0.0" in relay_dependencies
+    assert all("==" in dependency for dependency in relay_dependencies)
 
 
 def test_windows_installer_is_pinned_checksum_verifying_and_profile_preserving():
@@ -86,3 +92,7 @@ def test_release_document_set_and_ci_gate_matrix_exist():
     workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     for target in ("windows-latest", "ubuntu-latest", "macos-latest", "-m smoke", "python -m build"):
         assert target in workflow
+    assert "actions/checkout@v5" in workflow
+    assert "actions/setup-python@v6" in workflow
+    assert "actions/checkout@v4" not in workflow
+    assert "actions/setup-python@v5" not in workflow

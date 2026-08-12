@@ -22,8 +22,6 @@ from kin.tui.widgets.home_screen import HomeScreenWidget
 from kin.tui.widgets.session_arena import SessionArenaWidget
 
 
-pytestmark = pytest.mark.smoke
-
 PROFILE_NAME = "phase_c_scale"
 HOT_SESSION_ID = "sess-scale-hot"
 VAULT_KEY = b"phase-c-scale-vault-key-32-byte!"
@@ -461,7 +459,12 @@ async def test_10k_profile_resize_memory_plateaus_across_breakpoints(
             await pilot.pause(0.5)
             arena = app.canvas.query_one(SessionArenaWidget)
             expected_ids = [event.event_id for event in arena.events]
-            assert len(expected_ids) >= BASE_EVENT_COUNT
+            # The production Arena deliberately opens a bounded newest-event
+            # page.  A 10k-event profile must remain responsive without
+            # eagerly materializing all durable history; older pages remain
+            # available through the explicit load-older action.
+            assert len(expected_ids) == arena.event_page_size == 500
+            assert arena.has_older_events is True
             assert len(set(expected_ids)) == len(expected_ids)
 
             gc.collect()
