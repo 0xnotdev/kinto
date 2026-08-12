@@ -122,7 +122,8 @@ class ToastWidget(LifecycleWidgetMixin, Static):
         """Suppress amber pulses instantly while retaining toast text and lifetime."""
         self._reduced_motion = bool(active)
         if self._amber_pulse_timer is not None:
-            self._amber_pulse_timer.pause()
+            self._amber_pulse_timer.stop()
+            self._amber_pulse_timer = None
         self._amber_pulse_active = False
         if self.is_mounted:
             self.refresh(layout=False)

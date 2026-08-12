@@ -121,7 +121,8 @@ class SpinnerWidget(LifecycleWidgetMixin, Static):
         self._reduced_motion = bool(active)
         if self._frame_timer is not None:
             if self._reduced_motion:
-                self._frame_timer.pause()
+                self._frame_timer.stop()
+                self._frame_timer = None
             elif self.is_mounted and self.styles.visibility == "visible":
                 self._frame_timer.resume()
         elif not self._reduced_motion and self.is_mounted and self.styles.visibility == "visible":

@@ -52,9 +52,13 @@ from kin.tui.widgets.toast import ToastWidget
 class _PausedTimer:
     def __init__(self) -> None:
         self.pause_count = 0
+        self.stop_count = 0
 
     def pause(self) -> None:
         self.pause_count += 1
+
+    def stop(self) -> None:
+        self.stop_count += 1
 
 
 def test_central_motion_limits_match_specification() -> None:
@@ -124,6 +128,24 @@ def test_toast_duration_is_clamped_to_three_through_six_seconds() -> None:
     assert ToastWidget(duration_ms=100).duration_seconds == TOAST_DURATION_SEC_MIN
     assert ToastWidget(duration_ms=4500).duration_seconds == 4.5
     assert ToastWidget(duration_ms=99_000).duration_seconds == TOAST_DURATION_SEC_MAX
+
+
+def test_reduced_motion_releases_animation_only_timers() -> None:
+    spinner = SpinnerWidget(auto_start=False)
+    spinner_timer = _PausedTimer()
+    spinner._frame_timer = spinner_timer
+
+    toast = ToastWidget(auto_start=False)
+    toast_timer = _PausedTimer()
+    toast._amber_pulse_timer = toast_timer
+
+    spinner.set_reduced_motion(True)
+    toast.set_reduced_motion(True)
+
+    assert spinner_timer.stop_count == 1
+    assert spinner._frame_timer is None
+    assert toast_timer.stop_count == 1
+    assert toast._amber_pulse_timer is None
 
 
 def test_warning_toast_never_exceeds_two_amber_pulses() -> None:
