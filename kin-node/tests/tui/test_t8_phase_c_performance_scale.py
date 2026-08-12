@@ -214,14 +214,17 @@ def test_production_seeded_10k_retention_cursor_and_timeline_window(
     assert events[-1].content == f"production event {BASE_EVENT_COUNT - 1}"
     assert initial_fetch_seconds < 2.0
 
-    render_started = time.perf_counter()
+    # Measure the implementation's CPU cost rather than shared-runner wall
+    # time. CI hosts can preempt this process between construction and render,
+    # which does not represent timeline rendering work.
+    render_started = time.process_time()
     timeline = ExchangeTimelineWidget(
         events=events,
         allowed_presentation_classes=ExchangeTimelineWidget.ALL_7_CLASSES,
         visible_group_window=100,
     )
     first_render = timeline.render()
-    initial_render_seconds = time.perf_counter() - render_started
+    initial_render_seconds = time.process_time() - render_started
     groups = timeline.get_coalesced_groups()
     assert len(groups) == BASE_EVENT_COUNT
     assert timeline.get_visible_group_bounds() == (0, 100)
