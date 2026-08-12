@@ -2226,6 +2226,37 @@ def session_respond(
     _emit_contract_output(payload, lines, json_output=json_output, plain=plain)
     if not ok:
         raise typer.Exit(1)
+
+
+@session_app.command("advance")
+def session_advance(
+    ctx: typer.Context,
+    session_id: str = typer.Argument(..., help="Active session whose selected local agent should run one turn."),
+    json_output: bool = typer.Option(False, "--json"),
+    plain: bool = typer.Option(False, "--plain"),
+) -> None:
+    """Run one bounded turn through the production adapter orchestrator."""
+    from kin.tui.local_state import advance_session_turn_action
+
+    ok, result, error = advance_session_turn_action(
+        ctx.obj["profile_dir"],
+        ctx.obj["profile_name"],
+        session_id=session_id,
+    )
+    payload = {
+        "schema_version": 1,
+        "ok": ok,
+        "session_id": session_id,
+        "result": result,
+        "error": error.__dict__ if error else None,
+    }
+    lines = [
+        f"SESSION TURN: {session_id}",
+        f"STATUS: {(result or {}).get('status', 'FAILED').upper() if ok else 'FAILED'}",
+    ]
+    if error:
+        lines.extend([f"ERROR: {error.what_happened}", f"ACTION: {error.next_action}"])
+    _emit_contract_output(payload, lines, json_output=json_output, plain=plain)
     if not ok:
         raise typer.Exit(1)
 

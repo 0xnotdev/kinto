@@ -7,6 +7,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -35,7 +36,12 @@ class LocalCommandAdapter:
         cmd_cfg = adapter_cfg.command
         if isinstance(cmd_cfg, str):
             import shlex
-            cmd_args = shlex.split(cmd_cfg, posix=(sys.platform != "win32"))
+            # ``posix=False`` retains surrounding quotes and makes a normal
+            # Windows command such as ``"C:\\Program Files\\...\\python.exe"``
+            # impossible to spawn with ``shell=False``. POSIX tokenization
+            # removes those grouping quotes while preserving quoted Windows
+            # backslashes.
+            cmd_args = shlex.split(cmd_cfg, posix=True)
         elif isinstance(cmd_cfg, list):
             cmd_args = cmd_cfg
         else:
@@ -98,16 +104,70 @@ class LocalCommandAdapter:
         # Write request JSON to stdin
         req_json_bytes = json.dumps(request.model_dump(mode="json")).encode("utf-8")
 
-        stdout_bytes = b""
-        stderr_bytes = b""
+        stdout_capture = bytearray()
+        stderr_capture = bytearray()
+        output_totals = {"stdout": 0, "stderr": 0}
         timed_out = False
 
+        def drain_stream(stream, capture: bytearray, stream_name: str) -> None:
+            try:
+                while True:
+                    chunk = stream.read(65_536)
+                    if not chunk:
+                        break
+                    output_totals[stream_name] += len(chunk)
+                    remaining = max_bytes - len(capture)
+                    if remaining > 0:
+                        capture.extend(chunk[:remaining])
+            finally:
+                stream.close()
+
+        def write_request() -> None:
+            try:
+                process.stdin.write(req_json_bytes)
+                process.stdin.flush()
+            except (BrokenPipeError, OSError):
+                pass
+            finally:
+                process.stdin.close()
+
+        stdout_thread = threading.Thread(
+            target=drain_stream,
+            args=(process.stdout, stdout_capture, "stdout"),
+            name=f"kin-local-stdout-{process.pid}",
+            daemon=True,
+        )
+        stderr_thread = threading.Thread(
+            target=drain_stream,
+            args=(process.stderr, stderr_capture, "stderr"),
+            name=f"kin-local-stderr-{process.pid}",
+            daemon=True,
+        )
+        stdin_thread = threading.Thread(
+            target=write_request,
+            name=f"kin-local-stdin-{process.pid}",
+            daemon=True,
+        )
+        stdout_thread.start()
+        stderr_thread.start()
+        stdin_thread.start()
+
         try:
-            stdout_bytes, stderr_bytes = process.communicate(input=req_json_bytes, timeout=max_runtime)
+            process.wait(timeout=max_runtime)
         except subprocess.TimeoutExpired:
             timed_out = True
             self._kill_process_tree(process.pid)
-            stdout_bytes, stderr_bytes = process.communicate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+
+        stdin_thread.join(timeout=2)
+        stdout_thread.join(timeout=2)
+        stderr_thread.join(timeout=2)
+        stdout_bytes = bytes(stdout_capture)
+        stderr_bytes = bytes(stderr_capture)
 
         events: list[AdapterActivityEvent] = []
 
@@ -122,16 +182,19 @@ class LocalCommandAdapter:
             )
 
         # Bounded stdout/stderr
-        truncated = False
-        if len(stdout_bytes) > max_bytes:
-            stdout_bytes = stdout_bytes[:max_bytes]
-            truncated = True
-        if len(stderr_bytes) > max_bytes:
-            stderr_bytes = stderr_bytes[:max_bytes]
-            truncated = True
+        truncated = output_totals["stdout"] > max_bytes or output_totals["stderr"] > max_bytes
 
         if truncated:
             events.append(AdapterActivityEvent(label=f"Output truncated to max_artifact_bytes ({max_bytes} bytes)"))
+
+        if process.returncode != 0:
+            return AdapterResponse(
+                events=events + [AdapterActivityEvent(label=f"Local command exited with status {process.returncode}")],
+                error={
+                    "code": "PROCESS_EXIT_NONZERO",
+                    "message": f"Local command exited with non-zero status {process.returncode}.",
+                },
+            )
 
         out_text = stdout_bytes.decode("utf-8", errors="replace").strip()
 
@@ -139,10 +202,17 @@ class LocalCommandAdapter:
         if out_text.startswith("{") and out_text.endswith("}"):
             try:
                 parsed = json.loads(out_text)
-                if isinstance(parsed, dict) and "message" in parsed:
-                    return AdapterResponse.model_validate(parsed)
+                if not isinstance(parsed, dict):
+                    raise ValueError("adapter JSON output must be an object")
+                return AdapterResponse.model_validate(parsed)
             except Exception:
-                pass
+                return AdapterResponse(
+                    events=events + [AdapterActivityEvent(label="Local command returned malformed adapter JSON")],
+                    error={
+                        "code": "MALFORMED_ADAPTER_OUTPUT",
+                        "message": "Local command returned JSON that does not match the KIN V1.1 adapter response contract.",
+                    },
+                )
 
         return AdapterResponse(
             events=events,

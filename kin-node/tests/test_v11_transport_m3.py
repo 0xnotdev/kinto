@@ -41,6 +41,7 @@ from kin.transport.v11 import (
     respond_to_session,
     resume_session,
     retry_outbound_queue,
+    send_session_message,
     sync_peer_cards,
 )
 
@@ -63,6 +64,20 @@ def _add_verified_contact(conn: sqlite3.Connection, username: str, pubkey_hex: s
         (username, username.title(), pubkey_hex, x25519_pub_hex, endpoint),
     )
     conn.commit()
+
+
+def _delivered_ack_response(session_id: str, sequence: int = 1):
+    return MagicMock(
+        status_code=200,
+        json=lambda: {
+            "schema_version": "1.1",
+            "envelope_session_id": session_id,
+            "envelope_sequence": sequence,
+            "status": "delivered",
+            "received_at": "2026-08-12T12:00:00Z",
+            "verified_hash": "0" * 64,
+        },
+    )
 
 
 @pytest.fixture
@@ -432,9 +447,10 @@ def test_pause_resume_status_event_non_transition(alice_node, bob_node):
 
     # Alice pauses session locally
     mock_client = MagicMock(spec=httpx.Client)
-    mock_client.post.return_value = MagicMock(status_code=200)
+    mock_client.post.return_value = _delivered_ack_response("s_p")
 
     pause_session(alice_node["conn"], alice_node["vault_key"], alice_node["ed_priv"], alice_node["x255_priv"], "alice", "s_p", http_client=mock_client)
+    mock_client.post.assert_called_once()
 
     cur = alice_node["conn"].cursor()
     cur.execute("SELECT status FROM sessions WHERE session_id = 's_p'")
@@ -459,8 +475,19 @@ def test_cancel_session_dual_path(alice_node, bob_node):
     bob_node["conn"].commit()
 
     # Alice cancels
-    cancel_res = cancel_session(alice_node["conn"], alice_node["vault_key"], alice_node["ed_priv"], alice_node["x255_priv"], "alice", "s_c")
+    mock_client = MagicMock(spec=httpx.Client)
+    mock_client.post.return_value = _delivered_ack_response("s_c")
+    cancel_res = cancel_session(
+        alice_node["conn"],
+        alice_node["vault_key"],
+        alice_node["ed_priv"],
+        alice_node["x255_priv"],
+        "alice",
+        "s_c",
+        http_client=mock_client,
+    )
     assert cancel_res["status"] == "cancelled"
+    mock_client.post.assert_called_once()
 
     cur = alice_node["conn"].cursor()
     cur.execute("SELECT status FROM sessions WHERE session_id = 's_c'")
@@ -623,6 +650,90 @@ def test_retry_queue_abandons_moot_terminal_session_items(alice_node):
     cur = alice_node["conn"].cursor()
     cur.execute("SELECT delivery_state FROM outbound_envelope_queue WHERE queue_id = 'q_moot'")
     assert cur.fetchone()[0] == "abandoned"
+
+
+def test_retry_queue_delivers_the_envelope_that_caused_terminal_state(alice_node, bob_node):
+    now_str = "2026-07-22T12:00:00Z"
+    alice_node["conn"].execute(
+        "INSERT INTO sessions (session_id, type, initiator_username, receiver_username, status, objective, sender_agent_id, receiver_agent_id, participant_snapshot_json, turn_limit, created_at, updated_at, expires_at) VALUES ('s_terminal_delivery', 'ask', 'alice', 'bob', 'active', 'goal', 'a_ag', 'b_ag', NULL, 12, ?, ?, '2027-07-29T12:00:00Z')",
+        (now_str, now_str),
+    )
+    alice_node["conn"].commit()
+
+    result = send_session_message(
+        alice_node["conn"],
+        alice_node["vault_key"],
+        alice_node["ed_priv"],
+        alice_node["x255_priv"],
+        "alice",
+        "s_terminal_delivery",
+        MessageKind.CANCEL,
+        {"reason": "owner cancelled while peer was offline"},
+        actor_agent_id="a_ag",
+    )
+    assert result["queued_locally"] is True
+    assert alice_node["conn"].execute(
+        "SELECT status FROM sessions WHERE session_id = 's_terminal_delivery'"
+    ).fetchone()[0] == "cancelled"
+
+    _add_verified_contact(
+        alice_node["conn"],
+        "bob",
+        bob_node["ed_pub"].public_bytes_raw().hex(),
+        bob_node["x255_pub"].hex(),
+        "http://bob-node",
+    )
+    mock_client = MagicMock(spec=httpx.Client)
+    mock_client.post.return_value = _delivered_ack_response("s_terminal_delivery")
+    retry_result = retry_outbound_queue(
+        alice_node["conn"],
+        alice_node["vault_key"],
+        http_client=mock_client,
+    )
+
+    assert retry_result["delivered"] == 1
+    assert alice_node["conn"].execute(
+        "SELECT delivery_state FROM outbound_envelope_queue WHERE session_id = 's_terminal_delivery'"
+    ).fetchone()[0] == "delivered"
+    mock_client.post.assert_called_once()
+
+
+def test_direct_message_requires_valid_delivery_ack_before_claiming_delivery(alice_node, bob_node):
+    _add_verified_contact(
+        alice_node["conn"],
+        "bob",
+        bob_node["ed_pub"].public_bytes_raw().hex(),
+        bob_node["x255_pub"].hex(),
+        "http://bob-node",
+    )
+    now_str = "2026-08-12T12:00:00Z"
+    alice_node["conn"].execute(
+        "INSERT INTO sessions (session_id, type, initiator_username, receiver_username, status, objective, sender_agent_id, receiver_agent_id, participant_snapshot_json, turn_limit, created_at, updated_at, expires_at) VALUES ('s_bad_ack', 'ask', 'alice', 'bob', 'active', 'goal', 'a_ag', 'b_ag', NULL, 12, ?, ?, NULL)",
+        (now_str, now_str),
+    )
+    alice_node["conn"].commit()
+    malformed_client = MagicMock(spec=httpx.Client)
+    malformed_client.post.return_value = MagicMock(
+        status_code=200,
+        json=lambda: {"status": "ok"},
+    )
+
+    result = send_session_message(
+        alice_node["conn"],
+        alice_node["vault_key"],
+        alice_node["ed_priv"],
+        alice_node["x255_priv"],
+        "alice",
+        "s_bad_ack",
+        MessageKind.PROPOSAL,
+        {"content": "must remain durable until a real ACK"},
+        actor_agent_id="a_ag",
+        http_client=malformed_client,
+    )
+
+    assert result["delivered"] is False
+    assert result["status"] == "sent"
+    assert result["queued_locally"] is True
 
 
 def test_dispatch_failure_no_side_effects(alice_node, bob_node):
@@ -1557,4 +1668,3 @@ def test_dispatch_session_invalid_max_turns_rejected(alice_node, bob_node):
     cur = alice_node["conn"].cursor()
     cur.execute("SELECT COUNT(*) FROM sessions")
     assert cur.fetchone()[0] == 0
-

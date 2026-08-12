@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import datetime
-import json
 import sqlite3
 import uuid
 from typing import Any, Callable
@@ -38,7 +37,7 @@ from kin.session.reducer import (
     process_node_command,
     reconstruct_session_state,
 )
-from kin.storage.vault import decrypt_field, decrypt_field_or_plaintext, encrypt_field
+from kin.storage.vault import decrypt_field, decrypt_field_or_plaintext
 from kin.transport.v11 import (
     _apply_node_command_transition,
     _iso_now,
@@ -86,6 +85,10 @@ def advance_session_turn(
     owner_username: str,
     session_id: str,
     *,
+    profile_name: str | None = None,
+    owner_x25519_privkey: bytes | None = None,
+    relay_url: str | None = None,
+    http_client: Any | None = None,
     now: datetime.datetime | None = None,
     get_public_key_fn: Callable[[str], ed25519.Ed25519PublicKey] | None = None,
 ) -> dict[str, Any]:
@@ -273,8 +276,15 @@ def advance_session_turn(
     )
     conn.commit()
 
-    adapter = get_adapter(card)
+    adapter = get_adapter(card, profile_name=profile_name)
     response: AdapterResponse = adapter.invoke(adapter_req, vault_key=vault_key)
+
+    # Validate every response, including adapter errors, before any free-form
+    # content is displayed or copied into audit records.
+    val_res = validate_adapter_output(response, card, conn, vault_key, session_id)
+    if not val_res.valid:
+        _apply_node_command_transition(conn, vault_key, session_id, "mark_failed", now=now)
+        raise OrchestratorError(f"Adapter output rejected by security validator: {val_res.rejection_reason}", code="SECURITY_REJECTION")
 
     # Handle transient vs hard adapter errors
     if response.error:
@@ -284,7 +294,7 @@ def advance_session_turn(
             category="adapter_error",
             session_id=session_id,
             actor_username=owner_username,
-            summary=f"Adapter error code {response.error.code}: {response.error.message}",
+            summary=f"Adapter returned error code {response.error.code}.",
             payload={"code": response.error.code, "message": response.error.message},
         )
         if response.error.code in ("ADAPTER_TIMEOUT", "RATE_LIMITED", "PROCESS_TIMEOUT_KILLED"):
@@ -294,12 +304,6 @@ def advance_session_turn(
             # Hard error -> mark session failed
             _apply_node_command_transition(conn, vault_key, session_id, "mark_failed", now=now)
             return {"status": "failed", "error": response.error.model_dump(mode="json")}
-
-    # 5. Run validate_adapter_output
-    val_res = validate_adapter_output(response, card, conn, vault_key, session_id)
-    if not val_res.valid:
-        _apply_node_command_transition(conn, vault_key, session_id, "mark_failed", now=now)
-        raise OrchestratorError(f"Adapter output rejected by security validator: {val_res.rejection_reason}", code="SECURITY_REJECTION")
 
     # 6. Process Activity events (local-only observability)
     for ev in response.events:
@@ -418,46 +422,22 @@ def advance_session_turn(
     # 9. Process Outbound Message if present (only after all approval gating clears)
     if response.message:
         msg = response.message
-        cur.execute("SELECT COALESCE(MAX(sequence), 0) + 1 FROM session_events WHERE session_id = ? AND actor_username = ?", (session_id, owner_username))
-        seq = cur.fetchone()[0]
+        from kin.transport.v11 import send_session_message
 
-        payload_dict = {"content": msg.content}
-
-        env_dict = {
-            "schema_version": "1.1",
-            "protocol_version": "1.1",
-            "session_id": session_id,
-            "sequence": seq,
-            "actor_username": owner_username,
-            "actor_agent_id": local_agent_id,
-            "timestamp": now_str,
-            "kind": msg.kind.value,
-            "content_hash": compute_content_hash(payload_dict),
-            "payload": payload_dict,
-        }
-        env_dict["signature"] = sign_envelope(env_dict, owner_identity_key)
-
-        def default_get_pubkey(un: str) -> ed25519.Ed25519PublicKey:
-            return owner_identity_key.public_key()
-
-        pubkey_fn = get_public_key_fn or default_get_pubkey
-        ing_ack = ingest_envelope(conn, vault_key, env_dict, get_public_key_fn=pubkey_fn, now=now)
-
-        # Queue outbound envelope for peer delivery
-        env_enc = encrypt_field(vault_key, json.dumps(env_dict))
-        queue_id = f"q_{uuid.uuid4().hex[:12]}"
-        conn.execute(
-            """\
-            INSERT INTO outbound_envelope_queue (
-                queue_id, session_id, sequence, recipient_username, envelope_kind,
-                envelope_json_enc, delivery_state, attempt_count, next_retry_at, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?)
-            """,
-            (queue_id, session_id, seq, peer_un, msg.kind.value, env_enc, now_str, now_str, now_str),
+        return send_session_message(
+            conn,
+            vault_key,
+            owner_identity_key,
+            owner_x25519_privkey,
+            owner_username,
+            session_id,
+            msg.kind,
+            {"content": msg.content},
+            actor_agent_id=local_agent_id,
+            relay_url=relay_url,
+            now=now,
+            http_client=http_client,
         )
-        conn.commit()
-
-        return {"status": ing_ack.status, "sequence": seq, "kind": msg.kind.value}
 
     return {"status": "advanced"}
 

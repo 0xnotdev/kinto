@@ -357,6 +357,7 @@ def test_cli_session_list_100_sessions_20_agents_under_two_seconds(
         ["session", "export"],
         ["session", "recover"],
         ["session", "respond"],
+        ["session", "advance"],
         ["approval", "list"],
         ["approval", "decide"],
         ["agent", "list"],
@@ -437,6 +438,42 @@ def test_non_tty_session_accept_uses_requested_enabled_agent(
     assert captured["owner_username"] == "alice"
     assert captured["accepting_agent_id"] == "alice-agent"
     assert captured["decision"] == "accept"
+
+
+def test_non_tty_session_advance_reaches_production_orchestrator_wrapper(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    profile_dir = tmp_path / "cli-agent-turn"
+    captured: dict[str, object] = {}
+
+    def fake_advance(profile_dir_arg, profile_name_arg, *, session_id, now=None):
+        captured.update(
+            profile_dir=profile_dir_arg,
+            profile_name=profile_name_arg,
+            session_id=session_id,
+        )
+        return True, {"status": "sent", "queued_locally": True}, None
+
+    monkeypatch.setattr("kin.tui.local_state.advance_session_turn_action", fake_advance)
+    result = _runner_for_profile(monkeypatch, profile_dir).invoke(
+        app,
+        [
+            "--profile",
+            "cli-agent-turn",
+            "session",
+            "advance",
+            "sess-agent-turn",
+            "--json",
+        ],
+    )
+
+    assert result.exit_code == 0, result.stdout
+    payload = json.loads(result.stdout)
+    assert payload["ok"] is True
+    assert payload["result"]["queued_locally"] is True
+    assert captured["profile_name"] == "cli-agent-turn"
+    assert captured["session_id"] == "sess-agent-turn"
 
 
 def test_non_tty_pair_requires_and_records_exact_out_of_band_fingerprint(

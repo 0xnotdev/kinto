@@ -115,7 +115,7 @@ def test_compose_human_message_end_to_end_transmission(dual_profile_setup, monke
                 return None
             ack = ingest_envelope(bob_conn, bob_vault_key, json, get_public_key_fn=get_bob_pubkey)
             bob_conn.close()
-            mock_resp = httpx.Response(200, json={"status": ack.status})
+            mock_resp = httpx.Response(200, json=ack.model_dump(mode="json"))
             return mock_resp
         return httpx.Response(404)
 

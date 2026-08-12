@@ -169,7 +169,12 @@ FORBIDDEN_REASONING_KEYS: Final[set[str]] = {
 
 # Heuristic secret / API key pattern regex
 SECRET_PATTERN_REGEX = re.compile(
-    r"(?i)(api[_-]?key|secret[_-]?key|access[_-]?token|bearer\s+[a-zA-Z0-9_\-\.]{20,}|sk[_-]live[_-][a-zA-Z0-9]{24,}|ghp_[a-zA-Z0-9]{36})"
+    r"(?i)(?:"
+    r"(?:api[_-]?key|secret[_-]?key|access[_-]?token|credential[_-]?ref)\s*[:=]\s*[a-zA-Z0-9_\-\.]{16,}"
+    r"|bearer\s+[a-zA-Z0-9_\-\.]{20,}"
+    r"|sk[_-]live[_-][a-zA-Z0-9]{24,}"
+    r"|ghp_[a-zA-Z0-9]{36}"
+    r")"
 )
 
 
@@ -266,6 +271,20 @@ def validate_adapter_output(
     for ev in response.events:
         if isinstance(ev, AdapterActivityEvent):
             text_content += " " + ev.label
+        elif isinstance(ev, AdapterErrorEvent):
+            text_content += " " + ev.code + " " + ev.message
+        elif isinstance(ev, AdapterApprovalEvent):
+            approval = ev.approval_request
+            text_content += " " + approval.summary + " " + approval.reason
+            text_content += " " + str(approval.requested_scope)
+    if response.error:
+        text_content += " " + response.error.code + " " + response.error.message
+    for artifact in response.artifacts:
+        artifact_value = artifact.path_or_bytes
+        if isinstance(artifact_value, bytes):
+            text_content += " " + artifact_value.decode("utf-8", errors="ignore")
+        else:
+            text_content += " " + artifact_value
 
     if SECRET_PATTERN_REGEX.search(text_content):
         msg = "Adapter output contains content matching API key or secret token pattern."

@@ -13,13 +13,13 @@ from kin.schemas import AgentCard
 AdapterInstance = Union[EmbeddedAdapter, WebhookAdapter, LocalCommandAdapter, SdkAdapter]
 
 
-def get_adapter(card: AgentCard) -> AdapterInstance:
+def get_adapter(card: AgentCard, profile_name: str | None = None) -> AdapterInstance:
     """Return adapter instance corresponding to card.adapter's discriminated type."""
     adapter_type = card.adapter.type
     type_str = adapter_type.value if hasattr(adapter_type, "value") else str(adapter_type)
 
     if type_str == "embedded":
-        return EmbeddedAdapter(card)
+        return EmbeddedAdapter(card, profile_name=profile_name)
     elif type_str == "webhook":
         return WebhookAdapter(card)
     elif type_str == "local_command":

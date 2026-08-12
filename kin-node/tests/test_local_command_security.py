@@ -105,3 +105,63 @@ def test_local_command_output_bounding(tmp_path):
 
     res = adapter.invoke(req)
     assert any("Output truncated" in ev.label for ev in res.events if hasattr(ev, "label"))
+
+
+def test_local_command_nonzero_exit_is_a_hard_adapter_error(tmp_path):
+    if sys.platform == "win32":
+        cmd = "cmd.exe /c exit 7"
+    else:
+        cmd = "sh -c 'exit 7'"
+
+    card = _make_local_cmd_card(cmd, work_dir=str(tmp_path))
+    response = LocalCommandAdapter(card).invoke(
+        AdapterRequest(
+            session={"id": "s1", "type": "ask", "turn": 1},
+            self_participant={"agent_id": "local_cmd_ag", "card_snapshot": {}},
+            peer={"person": "bob", "agent_id": "b1", "card_snapshot": {}},
+            objective="Failure propagation test",
+        )
+    )
+
+    assert response.message is None
+    assert response.error is not None
+    assert response.error.code == "PROCESS_EXIT_NONZERO"
+    assert "7" in response.error.message
+
+
+def test_local_command_malformed_json_is_not_relayed_as_plain_text(tmp_path):
+    cmd = "cmd.exe /c echo {not-valid-json}" if sys.platform == "win32" else "printf '{not-valid-json}'"
+    response = LocalCommandAdapter(
+        _make_local_cmd_card(cmd, work_dir=str(tmp_path))
+    ).invoke(
+        AdapterRequest(
+            session={"id": "s1", "type": "ask", "turn": 1},
+            self_participant={"agent_id": "local_cmd_ag", "card_snapshot": {}},
+            peer={"person": "bob", "agent_id": "b1", "card_snapshot": {}},
+            objective="Malformed output test",
+        )
+    )
+
+    assert response.message is None
+    assert response.error is not None
+    assert response.error.code == "MALFORMED_ADAPTER_OUTPUT"
+
+
+def test_local_command_accepts_quoted_executable_and_script_paths(tmp_path):
+    script = tmp_path / "adapter fixture.py"
+    script.write_text("print('quoted command works')\n", encoding="utf-8")
+    command = f'"{sys.executable}" "{script}"'
+    response = LocalCommandAdapter(
+        _make_local_cmd_card(command, work_dir=str(tmp_path))
+    ).invoke(
+        AdapterRequest(
+            session={"id": "s1", "type": "ask", "turn": 1},
+            self_participant={"agent_id": "local_cmd_ag", "card_snapshot": {}},
+            peer={"person": "bob", "agent_id": "b1", "card_snapshot": {}},
+            objective="Quoted command test",
+        )
+    )
+
+    assert response.error is None
+    assert response.message is not None
+    assert response.message.content == "quoted command works"

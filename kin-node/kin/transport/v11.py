@@ -904,11 +904,13 @@ def ingest_envelope(
 
             resolved_ep, sender_x255_bytes, _ = _resolve_peer_contact_info(conn, env.actor_username)
             delivered_accept = False
+            queued_accept_at_relay = False
             cli = http_client or httpx.Client(timeout=10.0)
             if resolved_ep:
                 try:
                     resp = cli.post(f"{resolved_ep.rstrip('/')}/v1.1/sessions", json=accept_env_dict)
-                    if resp.status_code == 200:
+                    ack_response = _parse_delivery_ack(resp)
+                    if ack_response and ack_response.status == "delivered":
                         delivered_accept = True
                 except Exception:
                     pass
@@ -916,15 +918,25 @@ def ingest_envelope(
                 try:
                     raw_bytes = json.dumps(accept_env_dict, sort_keys=True).encode("utf-8")
                     enc_payload = encrypt_for_recipient(recip_x255_priv, sender_x255_bytes, raw_bytes)
-                    _queue_relay_envelope(
+                    relay_response = _queue_relay_envelope(
                         cli,
                         relay_url,
                         env.actor_username,
                         my_username,
                         enc_payload,
                     )
+                    queued_accept_at_relay = relay_response.status_code == 200
                 except Exception:
                     pass
+            if not delivered_accept and not queued_accept_at_relay:
+                _queue_local_envelope(
+                    conn,
+                    vault_key,
+                    accept_env_dict,
+                    env.actor_username,
+                    MessageKind.ARTIFACT_ACCEPT.value,
+                    now_str,
+                )
 
     return TransportAcknowledgement(
         schema_version="1.1",
@@ -1116,11 +1128,57 @@ def dispatch_session(
     return {"session_id": session_id, "status": "delivered" if delivered else ("queued" if queued_at_relay else "sent")}
 
 
+def _queue_local_envelope(
+    conn: sqlite3.Connection,
+    vault_key: bytes,
+    envelope: dict[str, Any],
+    recipient_username: str,
+    envelope_kind: str,
+    now_str: str,
+) -> bool:
+    """Persist one signed envelope for restart-safe delivery without plaintext at rest."""
+    queue_id = str(uuid.uuid4())
+    enc_envelope = encrypt_field(vault_key, json.dumps(envelope, sort_keys=True))
+    cursor = conn.execute(
+        """\
+        INSERT INTO outbound_envelope_queue (
+            queue_id, session_id, sequence, recipient_username,
+            envelope_kind, envelope_json_enc, delivery_state, attempt_count,
+            next_retry_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?)
+        ON CONFLICT(session_id, sequence, recipient_username) DO NOTHING
+        """,
+        (
+            queue_id,
+            envelope["session_id"],
+            envelope["sequence"],
+            recipient_username,
+            envelope_kind,
+            enc_envelope,
+            now_str,
+            now_str,
+            now_str,
+        ),
+    )
+    conn.commit()
+    return cursor.rowcount > 0
+
+
+def _parse_delivery_ack(response: httpx.Response) -> TransportAcknowledgement | None:
+    """Accept delivery only when a 200 response contains a valid signed-envelope ACK contract."""
+    if response.status_code != 200:
+        return None
+    try:
+        return TransportAcknowledgement.model_validate(response.json())
+    except Exception:
+        return None
+
+
 def send_session_message(
     conn: sqlite3.Connection,
     vault_key: bytes,
     owner_identity_key: ed25519.Ed25519PrivateKey,
-    owner_x25519_privkey: bytes,
+    owner_x25519_privkey: bytes | None,
     owner_username: str,
     session_id: str,
     kind: MessageKind,
@@ -1173,6 +1231,7 @@ def send_session_message(
 
     delivered = False
     queued_at_relay = False
+    hard_rejected = False
 
     endpoint = peer_endpoint or resolved_ep
     recip_x255 = recipient_x25519_pubkey or resolved_x255
@@ -1181,12 +1240,17 @@ def send_session_message(
     if endpoint:
         try:
             resp = client.post(f"{endpoint.rstrip('/')}/v1.1/sessions", json=env_dict)
-            if resp.status_code == 200:
+            ack_response = _parse_delivery_ack(resp)
+            if ack_response and ack_response.status == "delivered":
                 delivered = True
+            elif 400 <= resp.status_code < 500 or (
+                ack_response is not None and ack_response.status == "rejected"
+            ):
+                hard_rejected = True
         except httpx.RequestError:
             pass
 
-    if not delivered and relay_url and recip_x255:
+    if not delivered and not hard_rejected and relay_url and recip_x255 and owner_x25519_privkey:
         try:
             raw_bytes = json.dumps(env_dict, sort_keys=True).encode("utf-8")
             enc_payload = encrypt_for_recipient(owner_x25519_privkey, recip_x255, raw_bytes)
@@ -1203,24 +1267,15 @@ def send_session_message(
             pass
 
     locally_queued = False
-    if not delivered and not queued_at_relay:
-        from kin.storage.vault import encrypt_field
-
-        queue_id = str(uuid.uuid4())
-        enc_envelope = encrypt_field(vault_key, json.dumps(env_dict, sort_keys=True))
-        conn.execute(
-            """\
-            INSERT INTO outbound_envelope_queue (
-                queue_id, session_id, sequence, recipient_username,
-                envelope_kind, envelope_json_enc, delivery_state, attempt_count,
-                next_retry_at, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?)
-            ON CONFLICT(session_id, sequence, recipient_username) DO NOTHING
-            """,
-            (queue_id, session_id, seq, peer_username, kind.value if isinstance(kind, MessageKind) else str(kind), enc_envelope, now_str, now_str, now_str),
+    if not delivered and not queued_at_relay and not hard_rejected:
+        locally_queued = _queue_local_envelope(
+            conn,
+            vault_key,
+            env_dict,
+            peer_username,
+            kind.value if isinstance(kind, MessageKind) else str(kind),
+            now_str,
         )
-        conn.commit()
-        locally_queued = True
 
     return {
         "session_id": session_id,
@@ -1307,45 +1362,32 @@ def cancel_session(
     http_client: httpx.Client | None = None,
 ) -> dict[str, Any]:
     """Cancel an active or pending session."""
-    now_str = _iso_now(now)
     cur = conn.cursor()
     cur.execute("SELECT initiator_username, receiver_username, sender_agent_id FROM sessions WHERE session_id = ?", (session_id,))
     row = cur.fetchone()
     if not row:
         raise TransportError(f"Session '{session_id}' not found.")
-    init_un, rec_un, sender_ag_id = row
-    peer_username = rec_un if owner_username == init_un else init_un
-
-    cur.execute("SELECT COALESCE(MAX(sequence), 0) + 1 FROM session_events WHERE session_id = ? AND actor_username = ?", (session_id, owner_username))
-    seq = cur.fetchone()[0]
-
-    payload = {"reason": reason}
-    content_hash = compute_content_hash(payload)
-    env_dict = {
-        "schema_version": "1.1",
-        "protocol_version": "1.1",
-        "session_id": session_id,
-        "sequence": seq,
-        "actor_username": owner_username,
-        "actor_agent_id": sender_ag_id or owner_username,
-        "timestamp": now_str,
-        "kind": MessageKind.CANCEL.value,
-        "content_hash": content_hash,
-        "payload": payload,
-    }
-    env_dict["signature"] = sign_envelope(env_dict, owner_identity_key)
-
-    resolved_ep, resolved_x255, resolved_ed_pub = _resolve_peer_contact_info(conn, peer_username)
-    def get_pubkey(un: str) -> ed25519.Ed25519PublicKey | None:
-        if un == owner_username:
-            return owner_identity_key.public_key()
-        return resolved_ed_pub
-
-    ack = ingest_envelope(conn, vault_key, env_dict, get_public_key_fn=get_pubkey, now=now)
-    if ack.status == "rejected":
-        raise TransportError(f"Self-processing of CANCEL envelope rejected: {ack.error_message}")
-
-    return {"session_id": session_id, "status": "cancelled"}
+    init_un, _, sender_ag_id = row
+    actor_agent_id = sender_ag_id if owner_username == init_un else conn.execute(
+        "SELECT receiver_agent_id FROM sessions WHERE session_id = ?", (session_id,)
+    ).fetchone()[0]
+    delivery = send_session_message(
+        conn,
+        vault_key,
+        owner_identity_key,
+        owner_x25519_privkey,
+        owner_username,
+        session_id,
+        MessageKind.CANCEL,
+        {"reason": reason},
+        actor_agent_id=actor_agent_id or owner_username,
+        peer_endpoint=peer_endpoint,
+        relay_url=relay_url,
+        recipient_x25519_pubkey=recipient_x25519_pubkey,
+        now=now,
+        http_client=http_client,
+    )
+    return {"session_id": session_id, "status": "cancelled", "delivery": delivery}
 
 
 def increment_session_artifact_bytes(conn: sqlite3.Connection, session_id: str, byte_count: int) -> None:
@@ -1395,35 +1437,25 @@ def pause_session(
     )
     conn.commit()
 
-    payload = {"status_event": "owner_paused", "reason": reason}
-    content_hash = compute_content_hash(payload)
-    cur = conn.cursor()
-    cur.execute("SELECT COALESCE(MAX(sequence), 0) + 1 FROM session_events WHERE session_id = ? AND actor_username = ?", (session_id, owner_username))
-    seq = cur.fetchone()[0]
-
-    env_dict = {
-        "schema_version": "1.1",
-        "protocol_version": "1.1",
-        "session_id": session_id,
-        "sequence": seq,
-        "actor_username": owner_username,
-        "actor_agent_id": state.participants.get(owner_username, ParticipantInfo(agent_id=owner_username, role="owner")).agent_id,
-        "timestamp": now_str,
-        "kind": MessageKind.STATUS_EVENT.value,
-        "content_hash": content_hash,
-        "payload": payload,
-    }
-    env_dict["signature"] = sign_envelope(env_dict, owner_identity_key)
-
-    peer_username = state.receiver_username if owner_username == state.initiator_username else state.initiator_username
-    resolved_ep, resolved_x255, resolved_ed_pub = _resolve_peer_contact_info(conn, peer_username)
-    def get_pubkey(un: str) -> ed25519.Ed25519PublicKey | None:
-        if un == owner_username:
-            return owner_identity_key.public_key()
-        return resolved_ed_pub
-
-    ingest_envelope(conn, vault_key, env_dict, get_public_key_fn=get_pubkey, now=now)
-    return {"session_id": session_id, "status": "paused"}
+    delivery = send_session_message(
+        conn,
+        vault_key,
+        owner_identity_key,
+        owner_x25519_privkey,
+        owner_username,
+        session_id,
+        MessageKind.STATUS_EVENT,
+        {"status_event": "owner_paused", "reason": reason},
+        actor_agent_id=state.participants.get(
+            owner_username, ParticipantInfo(agent_id=owner_username, role="owner")
+        ).agent_id,
+        peer_endpoint=peer_endpoint,
+        relay_url=relay_url,
+        recipient_x25519_pubkey=recipient_x25519_pubkey,
+        now=now,
+        http_client=http_client,
+    )
+    return {"session_id": session_id, "status": "paused", "delivery": delivery}
 
 
 def resume_session(
@@ -1462,35 +1494,25 @@ def resume_session(
     )
     conn.commit()
 
-    payload = {"status_event": "owner_resumed", "reason": reason}
-    content_hash = compute_content_hash(payload)
-    cur = conn.cursor()
-    cur.execute("SELECT COALESCE(MAX(sequence), 0) + 1 FROM session_events WHERE session_id = ? AND actor_username = ?", (session_id, owner_username))
-    seq = cur.fetchone()[0]
-
-    env_dict = {
-        "schema_version": "1.1",
-        "protocol_version": "1.1",
-        "session_id": session_id,
-        "sequence": seq,
-        "actor_username": owner_username,
-        "actor_agent_id": state.participants.get(owner_username, ParticipantInfo(agent_id=owner_username, role="owner")).agent_id,
-        "timestamp": now_str,
-        "kind": MessageKind.STATUS_EVENT.value,
-        "content_hash": content_hash,
-        "payload": payload,
-    }
-    env_dict["signature"] = sign_envelope(env_dict, owner_identity_key)
-
-    peer_username = state.receiver_username if owner_username == state.initiator_username else state.initiator_username
-    resolved_ep, resolved_x255, resolved_ed_pub = _resolve_peer_contact_info(conn, peer_username)
-    def get_pubkey(un: str) -> ed25519.Ed25519PublicKey | None:
-        if un == owner_username:
-            return owner_identity_key.public_key()
-        return resolved_ed_pub
-
-    ingest_envelope(conn, vault_key, env_dict, get_public_key_fn=get_pubkey, now=now)
-    return {"session_id": session_id, "status": "active"}
+    delivery = send_session_message(
+        conn,
+        vault_key,
+        owner_identity_key,
+        owner_x25519_privkey,
+        owner_username,
+        session_id,
+        MessageKind.STATUS_EVENT,
+        {"status_event": "owner_resumed", "reason": reason},
+        actor_agent_id=state.participants.get(
+            owner_username, ParticipantInfo(agent_id=owner_username, role="owner")
+        ).agent_id,
+        peer_endpoint=peer_endpoint,
+        relay_url=relay_url,
+        recipient_x25519_pubkey=recipient_x25519_pubkey,
+        now=now,
+        http_client=http_client,
+    )
+    return {"session_id": session_id, "status": "active", "delivery": delivery}
 
 
 def retry_outbound_queue(
@@ -1511,7 +1533,7 @@ def retry_outbound_queue(
     cur.execute(
         """\
         SELECT queue_id, q.session_id, q.sequence, q.recipient_username,
-               envelope_json_enc, attempt_count, s.expires_at
+               q.envelope_kind, envelope_json_enc, attempt_count, s.expires_at
         FROM outbound_envelope_queue q
         JOIN sessions s ON q.session_id = s.session_id
         WHERE delivery_state = 'pending' AND next_retry_at <= ?
@@ -1525,11 +1547,20 @@ def retry_outbound_queue(
 
     from kin.storage.vault import decrypt_field
 
-    for queue_id, session_id, seq, recipient_un, enc_json, attempts, exp_str in rows:
+    terminal_delivery_kinds = {
+        MessageKind.CANCEL.value,
+        MessageKind.DECLINE.value,
+        MessageKind.FINAL_RESULT.value,
+    }
+    for queue_id, session_id, seq, recipient_un, envelope_kind, enc_json, attempts, exp_str in rows:
         # GAP L & S: Check if session has reached terminal status
         cur.execute("SELECT status FROM sessions WHERE session_id = ?", (session_id,))
         sess_status_row = cur.fetchone()
-        if sess_status_row and sess_status_row[0] in TERMINAL_STATES:
+        if (
+            sess_status_row
+            and sess_status_row[0] in TERMINAL_STATES
+            and envelope_kind not in terminal_delivery_kinds
+        ):
             conn.execute("UPDATE outbound_envelope_queue SET delivery_state = 'abandoned', updated_at = ? WHERE queue_id = ?", (now_str, queue_id))
             conn.commit()
             continue
@@ -1551,18 +1582,21 @@ def retry_outbound_queue(
         if endpoint:
             try:
                 resp = client.post(f"{endpoint.rstrip('/')}/v1.1/sessions", json=env_dict)
-                if resp.status_code == 200:
+                ack_response = _parse_delivery_ack(resp)
+                if ack_response and ack_response.status == "delivered":
                     delivered = True
                     conn.execute("UPDATE outbound_envelope_queue SET delivery_state = 'delivered', updated_at = ? WHERE queue_id = ?", (now_str, queue_id))
                     _apply_node_command_transition(conn, vault_key, session_id, "mark_delivered", now=now)
                     delivered_count += 1
-                elif isinstance(resp.status_code, int) and 400 <= resp.status_code < 500:
-                    conn.execute("UPDATE outbound_envelope_queue SET delivery_state = 'failed', last_error = ?, updated_at = ? WHERE queue_id = ?", (resp.text, now_str, queue_id))
+                elif 400 <= resp.status_code < 500 or (
+                    ack_response is not None and ack_response.status == "rejected"
+                ):
+                    conn.execute("UPDATE outbound_envelope_queue SET delivery_state = 'failed', last_error = ?, updated_at = ? WHERE queue_id = ?", ("Peer permanently rejected the signed envelope.", now_str, queue_id))
                     _apply_node_command_transition(conn, vault_key, session_id, "mark_failed", now=now)
                     failed_count += 1
                     continue
             except httpx.RequestError as e:
-                conn.execute("UPDATE outbound_envelope_queue SET last_error = ?, updated_at = ? WHERE queue_id = ?", (str(e), now_str, queue_id))
+                conn.execute("UPDATE outbound_envelope_queue SET last_error = ?, updated_at = ? WHERE queue_id = ?", (f"Direct delivery failed ({type(e).__name__}).", now_str, queue_id))
 
         if not delivered and relay_url and owner_username and owner_x25519_privkey and recip_x255:
             try:
@@ -1589,7 +1623,7 @@ def retry_outbound_queue(
             except httpx.RequestError as exc:
                 conn.execute(
                     "UPDATE outbound_envelope_queue SET last_error = ?, updated_at = ? WHERE queue_id = ?",
-                    (str(exc), now_str, queue_id),
+                    (f"Relay delivery failed ({type(exc).__name__}).", now_str, queue_id),
                 )
 
         if not delivered:
@@ -1817,18 +1851,22 @@ def send_artifact_offer(
     # 9. Attempt network delivery (Direct -> Relay -> Local Queue)
     delivered = False
     queued_at_relay = False
+    hard_rejected = False
 
     if endpoint:
         try:
             resp = client.post(f"{endpoint.rstrip('/')}/v1.1/sessions", json=env_dict)
-            if resp.status_code == 200:
-                rec_ack = TransportAcknowledgement.model_validate(resp.json())
-                if rec_ack.status == "delivered":
-                    delivered = True
+            rec_ack = _parse_delivery_ack(resp)
+            if rec_ack and rec_ack.status == "delivered":
+                delivered = True
+            elif 400 <= resp.status_code < 500 or (
+                rec_ack is not None and rec_ack.status == "rejected"
+            ):
+                hard_rejected = True
         except httpx.RequestError:
             pass
 
-    if not delivered and relay_url and recip_x255:
+    if not delivered and not hard_rejected and relay_url and recip_x255:
         try:
             raw_env_bytes = json.dumps(env_dict, sort_keys=True).encode("utf-8")
             enc_payload = encrypt_for_recipient(owner_x25519_privkey, recip_x255, raw_env_bytes)
@@ -1844,10 +1882,24 @@ def send_artifact_offer(
         except httpx.RequestError:
             pass
 
-    delivery_status = "direct" if delivered else ("relay" if queued_at_relay else "local-only")
+    locally_queued = False
+    if not delivered and not queued_at_relay and not hard_rejected:
+        locally_queued = _queue_local_envelope(
+            conn,
+            vault_key,
+            env_dict,
+            peer_username,
+            MessageKind.ARTIFACT_OFFER.value,
+            now_str,
+        )
+
+    delivery_status = "direct" if delivered else (
+        "relay" if queued_at_relay else ("local-queue" if locally_queued else "rejected")
+    )
     return {
         "session_id": session_id,
         "artifact_id": artifact_id,
         "status": "offered",
         "delivery": delivery_status,
+        "queued_locally": locally_queued,
     }

@@ -20,7 +20,8 @@ TUI_SECRET_REGEX = re.compile(
     r"sk[_-]proj[_-][a-zA-Z0-9_\-]{24,}|"
     r"sk[_-][a-zA-Z0-9]{24,}|"
     r"ghp_[a-zA-Z0-9]{36}|"
-    r"AWS_[A-Z0-9]{20})"
+    r"AWS_[A-Z0-9]{20}|"
+    r"KIN[-_]SECRET[-_]KEY[-_][A-Z0-9]{16,})"
 )
 
 # Absolute filesystem path regexes (Windows C:\... and POSIX /home/... /Users/...)

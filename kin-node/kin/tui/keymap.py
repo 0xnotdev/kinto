@@ -596,6 +596,16 @@ DEFAULT_KEYMAP: List[KeyBindingSpec] = [
         justification="Printable letter 'm'; yields to text input fields.",
     ),
     KeyBindingSpec(
+        key="n",
+        action="run_agent_turn",
+        label="Run Next Agent Turn",
+        priority=False,
+        suppressed_when_text_focused=True,
+        section="arena",
+        scope="arena",
+        justification="Printable letter 'n' runs one bounded local adapter turn and yields to text input fields.",
+    ),
+    KeyBindingSpec(
         key="s",
         action="session_state_menu",
         label="Session State Menu",

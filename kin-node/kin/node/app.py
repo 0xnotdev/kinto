@@ -7,6 +7,7 @@ import os
 
 from cryptography.hazmat.primitives.asymmetric import ed25519
 from fastapi import FastAPI
+import httpx
 
 from kin.cli import DEFAULT_RELAY_URL, open_profile_db
 from kin.identity.storage import get_or_create_vault_key, load_private_key, load_x25519_private_key
@@ -46,22 +47,25 @@ def _synchronize_once(app: FastAPI) -> None:
                 return None
             return ed25519.Ed25519PublicKey.from_public_bytes(bytes.fromhex(row[0]))
 
-        retry_outbound_queue(
-            conn,
-            vault_key,
-            owner_username=username,
-            owner_x25519_privkey=owner_x25519,
-            relay_url=relay_url,
-        )
-        poll_relay_and_process(
-            conn,
-            vault_key,
-            username,
-            owner_key,
-            owner_x25519,
-            relay_url,
-            get_public_key,
-        )
+        with httpx.Client(timeout=10.0) as transport_client:
+            retry_outbound_queue(
+                conn,
+                vault_key,
+                owner_username=username,
+                owner_x25519_privkey=owner_x25519,
+                relay_url=relay_url,
+                http_client=transport_client,
+            )
+            poll_relay_and_process(
+                conn,
+                vault_key,
+                username,
+                owner_key,
+                owner_x25519,
+                relay_url,
+                get_public_key,
+                http_client=transport_client,
+            )
     except Exception:
         logger.warning("KIN background synchronization pass failed; durable data was retained.", exc_info=True)
     finally:

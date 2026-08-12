@@ -706,6 +706,40 @@ def test_artifact_offer_multimegabyte_payload_roundtrip(alice_node, bob_node):
     assert bob_bytes == large_payload
 
 
+def test_artifact_offer_is_durably_queued_when_peer_and_relay_are_unavailable(alice_node, bob_node):
+    session_id, _ = _setup_active_session(alice_node, bob_node)
+    metadata = store_artifact(
+        alice_node["conn"],
+        alice_node["vault_key"],
+        session_id=session_id,
+        raw_bytes=b"durable artifact payload",
+        mime_type="text/plain",
+        offered_by="alice",
+        preview_policy="auto",
+        max_bytes=1_000_000,
+    )
+    offline_client = MagicMock(spec=httpx.Client)
+    offline_client.post.side_effect = httpx.ConnectError("peer offline")
+
+    result = send_artifact_offer(
+        alice_node["conn"],
+        alice_node["vault_key"],
+        alice_node["ed_priv"],
+        alice_node["x255_priv"],
+        "alice",
+        session_id,
+        metadata.artifact_id,
+        http_client=offline_client,
+    )
+
+    assert result["delivery"] == "local-queue"
+    queued = alice_node["conn"].execute(
+        "SELECT envelope_kind, delivery_state FROM outbound_envelope_queue WHERE session_id = ?",
+        (session_id,),
+    ).fetchall()
+    assert (MessageKind.ARTIFACT_OFFER.value, "pending") in queued
+
+
 def test_send_artifact_offer_validation_errors(alice_node, bob_node):
     """Directive 4 Validation Tests: Non-existent artifact_id and session_id mismatch raise explicit domain exceptions."""
     session_id, mock_client = _setup_active_session(alice_node, bob_node)

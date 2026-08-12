@@ -337,7 +337,7 @@ def test_finance_pipeline_smoke_direct_transport(finance_nodes, tmp_path, monkey
 
     mock_bob_adapter = MagicMock()
     mock_bob_adapter.invoke.side_effect = mock_adapter_invoke
-    monkeypatch.setattr("kin.session.orchestrator.get_adapter", lambda card: mock_bob_adapter)
+    monkeypatch.setattr("kin.session.orchestrator.get_adapter", lambda card, profile_name=None: mock_bob_adapter)
 
     res_adv = advance_session_turn(
         bob["conn"],
@@ -574,7 +574,7 @@ def test_finance_pipeline_smoke_relay_transport(finance_nodes, tmp_path, monkeyp
 
     mock_bob_adapter = MagicMock()
     mock_bob_adapter.invoke.side_effect = mock_adapter_invoke
-    monkeypatch.setattr("kin.session.orchestrator.get_adapter", lambda card: mock_bob_adapter)
+    monkeypatch.setattr("kin.session.orchestrator.get_adapter", lambda card, profile_name=None: mock_bob_adapter)
 
     res_adv = advance_session_turn(
         bob["conn"],

@@ -1314,6 +1314,67 @@ def respond_to_session_action(
         conn.close()
 
 
+def advance_session_turn_action(
+    profile_dir: Path,
+    profile_name: str,
+    *,
+    session_id: str,
+    now: Optional[datetime] = None,
+) -> tuple[bool, Optional[dict[str, Any]], Optional[RecoverableError]]:
+    """Run the selected local agent for one bounded, audited session turn."""
+    ok, owner_username, _ = get_local_identity_info(profile_name, profile_dir)
+    if not ok or not owner_username:
+        return False, None, RecoverableError(
+            what_happened="Local identity is not initialized.",
+            impact="The selected agent cannot produce a signed session turn.",
+            preserved="The session and its queued events remain unchanged.",
+            next_action="Complete First Flight or restore this profile, then retry.",
+        )
+
+    try:
+        from cryptography.hazmat.primitives.asymmetric import ed25519
+        from kin.identity.storage import get_or_create_vault_key, load_private_key, load_x25519_private_key
+
+        vault_key = get_or_create_vault_key(profile_name)
+        identity_key = ed25519.Ed25519PrivateKey.from_private_bytes(load_private_key(profile_name))
+        x25519_key = load_x25519_private_key(profile_name)
+    except Exception as exc:
+        return False, None, RecoverableError(
+            what_happened="Failed to load the private identity key.",
+            impact="The agent turn cannot be signed or audited.",
+            preserved="The session remains unchanged.",
+            next_action="Unlock the OS keychain and run 'kin doctor --plain'.",
+            technical_detail=str(exc),
+        )
+
+    conn = ensure_profile_db(profile_dir / "kin.db")
+    try:
+        from kin.session.orchestrator import advance_session_turn
+
+        result = advance_session_turn(
+            conn,
+            vault_key,
+            identity_key,
+            owner_username,
+            session_id,
+            profile_name=profile_name,
+            owner_x25519_privkey=x25519_key,
+            relay_url=os.environ.get("KIN_RELAY_URL", DEFAULT_RELAY_URL),
+            now=now,
+        )
+        return True, result, None
+    except Exception as exc:
+        return False, None, RecoverableError(
+            what_happened=f"Unable to run the local agent for session '{session_id}'.",
+            impact="No new peer-visible agent output was sent.",
+            preserved="Existing session history and durable queues were preserved.",
+            next_action="Review the session state, selected agent configuration, and Needs You lane, then retry.",
+            technical_detail=str(exc),
+        )
+    finally:
+        conn.close()
+
+
 def promote_private_note_to_peer_visible(
     profile_dir: Path,
     profile_name: str,

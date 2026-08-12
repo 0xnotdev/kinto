@@ -20,6 +20,7 @@ from kin.tui.layout import Breakpoint, classify_breakpoint
 from kin.tui.redaction import redact_ui_text
 from kin.tui.local_state import (
     cancel_session_command,
+    advance_session_turn_action,
     create_private_note,
     create_session_checkpoint,
     create_session_decision,
@@ -811,6 +812,43 @@ class SessionArenaWidget(LifecycleWidgetMixin, Static):
                     self._dispatch_compose_message(content.strip())
             self.app.push_screen(ComposeMessageModal(self.session_id, is_clarification=is_clarification), _handle_compose_result)
 
+    def action_run_agent_turn(self) -> None:
+        """Run one local adapter turn without blocking the Textual event loop."""
+        if not self.session_id:
+            return
+        if self.is_mounted and getattr(self.app, "status_bar", None):
+            self.app.status_bar.status_message = "Running selected local agent for one bounded turn..."
+            self.app.status_bar.refresh()
+        self.run_agent_turn_worker()
+
+    @work(thread=True, exclusive=True, name="arena_agent_turn")
+    def run_agent_turn_worker(self) -> None:
+        ok, result, error = advance_session_turn_action(
+            self.profile_dir,
+            self.profile_name,
+            session_id=self.session_id or "",
+        )
+        if self.is_mounted:
+            self.app.call_from_thread(self._finish_agent_turn, ok, result, error)
+
+    def _finish_agent_turn(
+        self,
+        ok: bool,
+        result: Optional[dict],
+        error: Optional[RecoverableError],
+    ) -> None:
+        if ok:
+            self.load_arena_data()
+            status = (result or {}).get("status", "advanced")
+            self.app.status_bar.status_message = f"Local agent turn {status}."
+        else:
+            self.last_arena_error = error
+            self.app.status_bar.status_message = (
+                error.what_happened if error else "Local agent turn failed."
+            )
+        self.app.status_bar.refresh()
+        self.refresh()
+
     def action_approve_item(self) -> None:
         if self.active_lane == "needs_you":
             self.handle_approval_key("a")
@@ -836,7 +874,7 @@ class SessionArenaWidget(LifecycleWidgetMixin, Static):
     def on_key(self, event: Key) -> None:
         """Handle navigation keys with complex lane-dependent cursor logic.
 
-        Command keys (z, t, e, c, o, u, i, s, m, r, a, d, b, v) are handled
+        Command keys (z, t, e, c, o, u, i, s, m, n, r, a, d, b, v) are handled
         exclusively via BINDINGS → action_* methods. Only navigation keys
         remain here because they require multi-branch cursor arithmetic that
         doesn't map cleanly to a single Textual action.

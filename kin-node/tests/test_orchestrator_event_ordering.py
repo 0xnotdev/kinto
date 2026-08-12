@@ -15,6 +15,7 @@ from kin.schemas import (
     AgentCard,
     AutonomyLevel,
     EmbeddedAdapterConfig,
+    MessageKind,
 )
 from kin.session.orchestrator import advance_session_turn
 from kin.storage.migrations import run_migrations
@@ -58,7 +59,7 @@ def test_orchestrator_local_activity_precedes_outbound_message():
     mock_resp = MagicMock()
     mock_resp.error = None
     mock_resp.events = [MagicMock(event_kind="activity", label="Thinking step 1")]
-    mock_resp.message = MagicMock(kind=MagicMock(value="proposal"), content="My proposal text")
+    mock_resp.message = MagicMock(kind=MessageKind.PROPOSAL, content="My proposal text")
     mock_resp.artifacts = []
     mock_resp.terminal = False
     mock_resp.model_dump.return_value = {}
@@ -76,7 +77,8 @@ def test_orchestrator_local_activity_precedes_outbound_message():
         mock_val.return_value = mock_val_out
 
         res = advance_session_turn(conn, vault_key, alice_priv, "alice", "s_order_1")
-        assert res["status"] == "delivered"
+        assert res["status"] == "sent"
+        assert res["queued_locally"] is True
 
     # Query events ordered by event_order
     cur = conn.cursor()

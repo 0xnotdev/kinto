@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-import sys
-import types
+import time
 
 import httpx
+import keyring
+import multiprocessing
 import pytest
 from pydantic import ValidationError
 
@@ -44,7 +45,7 @@ def _make_card(adapter_type: str) -> AgentCard:
     elif adapter_type == "local_command":
         adapter_cfg = LocalCommandAdapterConfig(type="local_command", command="echo test", working_directory="/tmp")
     elif adapter_type == "sdk":
-        adapter_cfg = SdkAdapterConfig(type="sdk", entry_point="pkg.module:Agent")
+        adapter_cfg = SdkAdapterConfig(type="sdk", entry_point="kin.adapters.sdk:SdkAdapter")
 
     return AgentCard(
         schema_version="1.1",
@@ -96,38 +97,95 @@ def test_adapter_request_schema_validation():
         )
 
 
-def test_sdk_adapter_invokes_owner_entry_point_through_normalized_contract():
-    module = types.ModuleType("pkg.module")
+def _write_sdk_fixture(tmp_path):
+    module_path = tmp_path / "kin_test_sdk_fixture.py"
+    module_path.write_text(
+        """\
+import time
 
-    def agent(request):
-        assert isinstance(request, AdapterRequest)
-        return {
-            "schema_version": "1.1",
-            "protocol_version": "1.1",
-            "events": [{"event_kind": "activity", "label": "SDK work complete"}],
-            "message": {"kind": "proposal", "content": request.objective},
-        }
+def sdk_agent(request):
+    return {
+        "schema_version": "1.1",
+        "protocol_version": "1.1",
+        "events": [{"event_kind": "activity", "label": "SDK work complete"}],
+        "message": {"kind": "proposal", "content": request.objective},
+    }
 
-    module.Agent = agent
-    sys.modules["pkg"] = types.ModuleType("pkg")
-    sys.modules["pkg.module"] = module
-    try:
-        adapter = get_adapter(_make_card("sdk"))
-        response = adapter.invoke(
-            AdapterRequest(
-                session={"id": "s1", "type": "ask", "turn": 1},
-                self_participant={"agent_id": "test_ag", "card_snapshot": {}},
-                peer={"person": "bob", "agent_id": "bob_agent", "card_snapshot": {}},
-                objective="bounded SDK objective",
-            )
+def sdk_slow_agent(request):
+    time.sleep(60)
+    return sdk_agent(request)
+
+def sdk_extra_argument_probe(request, *extra):
+    response = sdk_agent(request)
+    response["message"]["content"] = str(len(extra))
+    return response
+""",
+        encoding="utf-8",
+    )
+    return module_path
+
+
+def test_sdk_adapter_invokes_owner_entry_point_through_normalized_contract(tmp_path, monkeypatch):
+    _write_sdk_fixture(tmp_path)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    card = _make_card("sdk")
+    card.adapter.entry_point = "kin_test_sdk_fixture:sdk_agent"
+    adapter = get_adapter(card)
+    response = adapter.invoke(
+        AdapterRequest(
+            session={"id": "s1", "type": "ask", "turn": 1},
+            self_participant={"agent_id": "test_ag", "card_snapshot": {}},
+            peer={"person": "bob", "agent_id": "bob_agent", "card_snapshot": {}},
+            objective="bounded SDK objective",
         )
-    finally:
-        sys.modules.pop("pkg.module", None)
-        sys.modules.pop("pkg", None)
+    )
 
     assert response.message is not None
     assert response.message.content == "bounded SDK objective"
     assert response.events[0].label == "SDK work complete"
+
+
+def test_sdk_adapter_timeout_terminates_worker_process(tmp_path, monkeypatch):
+    _write_sdk_fixture(tmp_path)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    card = _make_card("sdk")
+    card.adapter.entry_point = "kin_test_sdk_fixture:sdk_slow_agent"
+    card.boundaries.max_runtime_seconds = 1
+    before_children = {child.pid for child in multiprocessing.active_children()}
+    started = time.monotonic()
+    response = SdkAdapter(card).invoke(
+        AdapterRequest(
+            session={"id": "s1", "type": "ask", "turn": 1},
+            self_participant={"agent_id": "test_ag", "card_snapshot": {}},
+            peer={"person": "bob", "agent_id": "bob_agent", "card_snapshot": {}},
+            objective="must time out",
+        ),
+        vault_key=b"must-not-reach-sdk",
+    )
+
+    assert time.monotonic() - started < 5
+    assert response.error is not None and response.error.code == "ADAPTER_TIMEOUT"
+    assert {child.pid for child in multiprocessing.active_children()} == before_children
+
+
+def test_sdk_adapter_never_exposes_the_vault_key_to_owner_code(tmp_path, monkeypatch):
+    _write_sdk_fixture(tmp_path)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    card = _make_card("sdk")
+    card.adapter.entry_point = "kin_test_sdk_fixture:sdk_extra_argument_probe"
+    response = SdkAdapter(card).invoke(
+        AdapterRequest(
+            session={"id": "s1", "type": "ask", "turn": 1},
+            self_participant={"agent_id": "test_ag", "card_snapshot": {}},
+            peer={"person": "bob", "agent_id": "bob_agent", "card_snapshot": {}},
+            objective="least-data SDK contract",
+        ),
+        vault_key=b"sensitive-vault-key-must-stay-parent-side",
+    )
+
+    assert response.error is None
+    assert response.message is not None
+    assert response.message.content == "0"
 
 
 def test_webhook_adapter_uses_validated_webhook_url(monkeypatch):
@@ -146,6 +204,7 @@ def test_webhook_adapter_uses_validated_webhook_url(monkeypatch):
         )
 
     monkeypatch.setattr(httpx.Client, "post", post)
+    monkeypatch.setattr(keyring, "get_password", lambda service, username: "test-webhook-token")
     response = get_adapter(_make_card("webhook")).invoke(
         AdapterRequest(
             session={"id": "s1", "type": "ask", "turn": 1},
@@ -157,6 +216,101 @@ def test_webhook_adapter_uses_validated_webhook_url(monkeypatch):
 
     assert observed["url"] == "https://agent.example.com/webhook"
     assert response.message is not None and response.message.content == "webhook result"
+
+
+def test_webhook_adapter_loads_bearer_credential_from_declared_service(monkeypatch):
+    observed = {}
+
+    def get_password(service, username):
+        observed["service"] = service
+        observed["username"] = username
+        return "super-secret-webhook-token"
+
+    def post(self, url, **kwargs):
+        observed["authorization"] = kwargs["headers"].get("Authorization")
+        return httpx.Response(
+            200,
+            json={"message": {"kind": "proposal", "content": "authenticated"}},
+            request=httpx.Request("POST", url),
+        )
+
+    monkeypatch.setattr(keyring, "get_password", get_password)
+    monkeypatch.setattr(httpx.Client, "post", post)
+    response = WebhookAdapter(_make_card("webhook")).invoke(
+        AdapterRequest(
+            session={"id": "s1", "type": "ask", "turn": 1},
+            self_participant={"agent_id": "test_ag", "card_snapshot": {}},
+            peer={"person": "bob", "agent_id": "bob_agent", "card_snapshot": {}},
+            objective="authenticated call",
+        )
+    )
+
+    assert response.error is None
+    assert observed == {
+        "service": "cred_1",
+        "username": "webhook_secret",
+        "authorization": "Bearer super-secret-webhook-token",
+    }
+
+
+def test_webhook_missing_credential_fails_before_network(monkeypatch):
+    network_called = False
+
+    def post(self, url, **kwargs):
+        nonlocal network_called
+        network_called = True
+        raise AssertionError("network must not be called without the configured credential")
+
+    monkeypatch.setattr(keyring, "get_password", lambda service, username: None)
+    monkeypatch.setattr(httpx.Client, "post", post)
+    response = WebhookAdapter(_make_card("webhook")).invoke(
+        AdapterRequest(
+            session={"id": "s1", "type": "ask", "turn": 1},
+            self_participant={"agent_id": "test_ag", "card_snapshot": {}},
+            peer={"person": "bob", "agent_id": "bob_agent", "card_snapshot": {}},
+            objective="must not call unauthenticated",
+        )
+    )
+
+    assert network_called is False
+    assert response.error is not None
+    assert response.error.code == "ADAPTER_EXECUTION_ERROR"
+    assert "credential" in response.error.message.lower()
+
+
+def test_embedded_adapter_uses_profile_key_and_card_timeout(monkeypatch):
+    observed = {}
+
+    class Message:
+        content = "bounded embedded result"
+
+    class Choice:
+        message = Message()
+
+    class Result:
+        choices = [Choice()]
+
+    def fake_completion(**kwargs):
+        observed.update(kwargs)
+        return Result()
+
+    monkeypatch.setattr("kin.identity.storage.load_llm_api_key", lambda profile, provider: "profile-api-key")
+    monkeypatch.setattr("litellm.completion", fake_completion)
+    card = _make_card("embedded")
+    card.boundaries.max_runtime_seconds = 7
+    response = EmbeddedAdapter(card, profile_name="alice").invoke(
+        AdapterRequest(
+            session={"id": "s1", "type": "ask", "turn": 1},
+            self_participant={"agent_id": "test_ag", "card_snapshot": {}},
+            peer={"person": "bob", "agent_id": "bob_agent", "card_snapshot": {}},
+            objective="bounded embedded call",
+        )
+    )
+
+    assert response.message is not None
+    assert response.message.content == "bounded embedded result"
+    assert observed["api_key"] == "profile-api-key"
+    assert observed["timeout"] == 7
 
 
 from kin.schemas import RiskLabel

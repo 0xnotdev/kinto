@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import concurrent.futures
-
 from kin.adapters.base import (
     AdapterActivityEvent,
     AdapterMessage,
@@ -14,40 +12,45 @@ from kin.schemas import AgentCard, MessageKind
 
 
 class EmbeddedAdapter:
-    def __init__(self, card: AgentCard):
+    API_KEY_OPTIONAL_PROVIDERS = {"local", "ollama", "lm_studio"}
+
+    def __init__(self, card: AgentCard, profile_name: str | None = None):
         self.card = card
+        self.profile_name = profile_name
 
     def invoke(self, request: AdapterRequest, vault_key: bytes | None = None) -> AdapterResponse:
         """Invoke embedded LLM backend bounded by card max_runtime_seconds."""
         timeout_seconds = self.card.boundaries.max_runtime_seconds or 30.0
-
-        executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
         try:
-            future = executor.submit(self._execute_llm_call, request, vault_key)
-            try:
-                return future.result(timeout=timeout_seconds)
-            except concurrent.futures.TimeoutError:
+            return self._execute_llm_call(request, vault_key, timeout_seconds)
+        except Exception as exc:
+            if isinstance(exc, TimeoutError) or type(exc).__name__ in {"Timeout", "APITimeoutError"}:
                 return AdapterResponse(
-                    events=[
-                        AdapterActivityEvent(label=f"LLM call timed out after {timeout_seconds} seconds")
-                    ],
+                    events=[AdapterActivityEvent(label=f"LLM call timed out after {timeout_seconds} seconds")],
                     error={
                         "code": "ADAPTER_TIMEOUT",
                         "message": f"Embedded adapter call timed out after {timeout_seconds}s.",
                     },
                 )
-            except Exception as e:
-                return AdapterResponse(
-                    events=[AdapterActivityEvent(label=f"LLM call failed: {e}")],
-                    error={"code": "ADAPTER_EXECUTION_ERROR", "message": str(e)},
-                )
-        finally:
-            executor.shutdown(wait=False, cancel_futures=True)
+            return AdapterResponse(
+                events=[AdapterActivityEvent(label="Embedded LLM invocation failed")],
+                error={"code": "ADAPTER_EXECUTION_ERROR", "message": str(exc)},
+            )
 
-    def _execute_llm_call(self, request: AdapterRequest, vault_key: bytes | None) -> AdapterResponse:
+    def _execute_llm_call(
+        self,
+        request: AdapterRequest,
+        vault_key: bytes | None,
+        timeout_seconds: float,
+    ) -> AdapterResponse:
         import litellm
+        from kin.identity.storage import load_llm_api_key
 
         model = self.card.adapter.model if hasattr(self.card.adapter, "model") else "gpt-4o-mini"
+        provider = self.card.adapter.provider.lower()
+        api_key = None
+        if self.profile_name and provider not in self.API_KEY_OPTIONAL_PROVIDERS:
+            api_key = load_llm_api_key(self.profile_name, provider)
 
         # Prompt-injection-safe system prompt framing
         system_prompt = (
@@ -70,7 +73,13 @@ class EmbeddedAdapter:
             messages.append({"role": "user", "content": f"New Inputs:\n{input_summary}"})
 
         # LiteLLM execution
-        res = litellm.completion(model=model, messages=messages, temperature=0.2)
+        res = litellm.completion(
+            model=model,
+            messages=messages,
+            temperature=0.2,
+            timeout=timeout_seconds,
+            api_key=api_key,
+        )
         out_text = res.choices[0].message.content or ""
 
         # Check for final result vs proposal

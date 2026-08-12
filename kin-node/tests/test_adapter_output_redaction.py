@@ -5,6 +5,8 @@ from __future__ import annotations
 from kin.adapters.base import (
     AdapterActivityEvent,
     AdapterApprovalEvent,
+    AdapterErrorEvent,
+    AdapterArtifactItem,
     AdapterMessage,
     AdapterResponse,
     validate_adapter_output,
@@ -78,6 +80,60 @@ def test_validate_output_secret_pattern_rejection():
     # Output containing an API key pattern
     resp = AdapterResponse(
         message=AdapterMessage(kind="proposal", content="Here is my key: sk-live-abc123def456ghi789jkl0123")
+    )
+    outcome = validate_adapter_output(resp, card)
+    assert outcome.valid is False
+    assert "API key or secret token pattern" in outcome.rejection_reason
+
+
+def test_validate_output_allows_actionable_missing_api_key_diagnostic():
+    card = _make_embedded_card()
+    resp = AdapterResponse(
+        error={
+            "code": "ADAPTER_EXECUTION_ERROR",
+            "message": "Required API key is not available; run kin configure provider.",
+        }
+    )
+    outcome = validate_adapter_output(resp, card)
+    assert outcome.valid is True
+
+
+def test_validate_output_rejects_credential_reference_value():
+    card = _make_embedded_card()
+    resp = AdapterResponse(
+        message=AdapterMessage(
+            kind="proposal",
+            content="credential_ref=kin-alice-agent-private-webhook_secret",
+        )
+    )
+    outcome = validate_adapter_output(resp, card)
+    assert outcome.valid is False
+
+
+def test_validate_output_rejects_secret_in_non_message_event():
+    card = _make_embedded_card()
+    resp = AdapterResponse(
+        events=[
+            AdapterErrorEvent(
+                code="REMOTE_FAILURE",
+                message="upstream returned bearer abcdefghijklmnopqrstuvwxyz123456",
+            )
+        ]
+    )
+    outcome = validate_adapter_output(resp, card)
+    assert outcome.valid is False
+    assert "API key or secret token pattern" in outcome.rejection_reason
+
+
+def test_validate_output_rejects_secret_in_text_artifact_before_storage():
+    card = _make_embedded_card()
+    resp = AdapterResponse(
+        artifacts=[
+            AdapterArtifactItem(
+                path_or_bytes=b"credential: ghp_abcdefghijklmnopqrstuvwxyzABCDEFGHIJ",
+                mime_type="text/plain",
+            )
+        ]
     )
     outcome = validate_adapter_output(resp, card)
     assert outcome.valid is False

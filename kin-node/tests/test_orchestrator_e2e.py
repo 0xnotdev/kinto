@@ -195,7 +195,7 @@ def test_orchestrator_multi_turn_history_persistence(node_db):
         return MagicMock(
             error=None,
             events=[],
-            message=MagicMock(kind=MagicMock(value="proposal"), content=f"Turn {len(captured_requests)} response"),
+            message=MagicMock(kind=MessageKind.PROPOSAL, content=f"Turn {len(captured_requests)} response"),
             artifacts=[],
             terminal=False,
         )
@@ -213,12 +213,14 @@ def test_orchestrator_multi_turn_history_persistence(node_db):
 
         # Turn 1
         res1 = advance_session_turn(conn, vault_key, alice_priv, "alice", sess_id)
-        assert res1["status"] == "delivered"
+        assert res1["status"] == "sent"
+        assert res1["queued_locally"] is True
         assert len(captured_requests[0].history) == 0
 
         # Turn 2
         res2 = advance_session_turn(conn, vault_key, alice_priv, "alice", sess_id)
-        assert res2["status"] == "delivered"
+        assert res2["status"] == "sent"
+        assert res2["queued_locally"] is True
         # Turn 2 history MUST contain turn 1's event!
         assert len(captured_requests[1].history) >= 1
         assert captured_requests[1].session["type"] == "research"
@@ -266,7 +268,7 @@ def test_orchestrator_real_policy_evaluator_deny(node_db):
         mock_adapter.invoke.return_value = MagicMock(
             error=None,
             events=[],
-            message=MagicMock(kind=MagicMock(value="proposal"), content="Strict proposal"),
+            message=MagicMock(kind=MessageKind.PROPOSAL, content="Strict proposal"),
             artifacts=[],
             terminal=False,
         )
@@ -327,7 +329,7 @@ def test_orchestrator_real_policy_evaluator_requires_approval(node_db):
         mock_adapter.invoke.return_value = MagicMock(
             error=None,
             events=[],
-            message=MagicMock(kind=MagicMock(value="proposal"), content="Cautious proposal"),
+            message=MagicMock(kind=MessageKind.PROPOSAL, content="Cautious proposal"),
             artifacts=[],
             terminal=False,
         )
