@@ -1,6 +1,6 @@
 # KIN V1.1 Boundaries and Release Gates
 
-Updated: 2026-08-05.
+Updated: 2026-08-12.
 
 There are no knowingly unfinished V1.1 product code paths represented as
 available. The following are intentional architecture boundaries or external
