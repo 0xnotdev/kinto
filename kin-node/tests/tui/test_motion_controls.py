@@ -95,6 +95,10 @@ async def test_automatic_and_manual_reduced_motion_propagate_to_hosted_animation
     app = build_tui_app(profile_name="motion-propagation", profile_dir=tmp_path)
     async with app.run_test(size=(120, 36)) as pilot:
         assert app._motion_probe_timer is not None
+        # This test drives the hysteresis manually.  Keep the independent live
+        # probe (covered above) from racing in a healthy sample during
+        # pilot.pause() and intentionally restoring animation mid-assertion.
+        app._motion_probe_timer.pause()
 
         for latency_ms in (120.0, 130.0, 140.0):
             app.record_latency_sample(latency_ms)
