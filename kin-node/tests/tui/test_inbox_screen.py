@@ -85,6 +85,41 @@ def test_inbox_screen_pending_approvals_render(tmp_path: Path):
     assert "code-bot" in rendered
 
 
+def test_inbox_session_acceptance_reaches_signed_response_path(monkeypatch):
+    """An incoming request shown in Needs You must have a real accept action."""
+    item = NeedsYouItem(
+        item_id="ny-sess-incoming",
+        session_id="sess-incoming",
+        kind="session_acceptance",
+        human_readable_reason="Waiting for you to accept Alice's session request",
+        urgency="medium",
+        created_at="2026-08-12T00:00:00Z",
+    )
+    response = MagicMock(return_value=(True, {"status": "delivered"}, None))
+    monkeypatch.setattr(
+        "kin.tui.widgets.inbox_screen.respond_to_session_action",
+        response,
+    )
+    screen = InboxScreenWidget(
+        profile_name="bob",
+        profile_dir=Path("profiles/bob"),
+        needs_you_items=[item],
+        approvals=[],
+    )
+    screen.active_lane = "needs_you"
+
+    screen.handle_accept_session()
+
+    response.assert_called_once_with(
+        Path("profiles/bob"),
+        "bob",
+        session_id="sess-incoming",
+        decision="accept",
+        reason_or_question=None,
+    )
+    assert screen.last_action_message == "Accepted session: sess-inc"
+
+
 # -----------------------------------------------------------------------------
 # 4.1 Inbox — DENY Without a Reason Rejected by UI Gate & DB Unchanged (§4.1)
 # -----------------------------------------------------------------------------

@@ -338,14 +338,15 @@ def get_needs_you_items(profile_dir: Path, profile_name: str = "default") -> Lis
         cur = conn.cursor()
         cur.execute(
             """
-            SELECT session_id, initiator_username, receiver_username, status, created_at
+            SELECT session_id, initiator_username, receiver_username, status,
+                   created_at, receiver_agent_id
             FROM sessions
             WHERE status IN ('peer_review', 'needs_clarification', 'awaiting_owner_approval')
             ORDER BY created_at DESC
             """
         )
         for row in cur.fetchall():
-            s_id, init_user, recv_user, s_status, created_at = row
+            s_id, init_user, recv_user, s_status, created_at, receiver_agent_id = row
             # Attribution Check (§1a & Code Citation)
             if s_status == "peer_review" and local_username == recv_user:
                 items.append(
@@ -353,7 +354,10 @@ def get_needs_you_items(profile_dir: Path, profile_name: str = "default") -> Lis
                         item_id=f"ny-{s_id[:8]}",
                         session_id=s_id,
                         kind="session_acceptance",
-                        human_readable_reason=f"Waiting for you to accept {init_user}'s session request",
+                        human_readable_reason=(
+                            f"Waiting for you to accept {init_user}'s session request"
+                            + (f" with local agent '{receiver_agent_id}'" if receiver_agent_id else "")
+                        ),
                         urgency="medium",
                         created_at=created_at,
                     )
@@ -1199,6 +1203,111 @@ def send_human_message_to_session_action(
             impact="Outbound message failed.",
             preserved="Draft content preserved.",
             next_action="Check logs and try again.",
+            technical_detail=str(exc),
+        )
+    finally:
+        conn.close()
+
+
+def respond_to_session_action(
+    profile_dir: Path,
+    profile_name: str,
+    *,
+    session_id: str,
+    decision: str,
+    accepting_agent_id: Optional[str] = None,
+    reason_or_question: Optional[str] = None,
+    relay_url: Optional[str] = None,
+    http_client: Optional[httpx.Client] = None,
+    now: Optional[datetime] = None,
+) -> tuple[bool, Optional[dict[str, Any]], Optional[RecoverableError]]:
+    """Accept, decline, or clarify an incoming session through signed transport."""
+    if decision not in {"accept", "decline", "clarify"}:
+        return False, None, RecoverableError(
+            what_happened=f"Unsupported session response '{decision}'.",
+            impact="The incoming session remains unchanged.",
+            preserved="No response was recorded or sent.",
+            next_action="Choose accept, decline, or clarify.",
+        )
+
+    ok, own_username, _ = get_local_identity_info(profile_name, profile_dir)
+    if not ok or not own_username:
+        return False, None, RecoverableError(
+            what_happened="Local identity is not initialized.",
+            impact="The session response cannot be signed.",
+            preserved="The incoming session remains pending.",
+            next_action="Complete First Flight or restore this profile, then retry.",
+        )
+
+    try:
+        from cryptography.hazmat.primitives.asymmetric import ed25519
+        from kin.identity.storage import get_or_create_vault_key, load_private_key, load_x25519_private_key
+
+        vault_key = get_or_create_vault_key(profile_name)
+        identity_key = ed25519.Ed25519PrivateKey.from_private_bytes(load_private_key(profile_name))
+        x25519_key = load_x25519_private_key(profile_name)
+    except Exception as exc:
+        return False, None, RecoverableError(
+            what_happened="Failed to load private identity keys.",
+            impact="The session response cannot be encrypted or signed.",
+            preserved="The incoming session remains pending.",
+            next_action="Unlock the OS keychain and run 'kin doctor --plain'.",
+            technical_detail=str(exc),
+        )
+
+    conn = ensure_profile_db(profile_dir / "kin.db")
+    try:
+        row = conn.execute(
+            "SELECT status, receiver_agent_id FROM sessions WHERE session_id = ?",
+            (session_id,),
+        ).fetchone()
+        if row is None:
+            return False, None, RecoverableError(
+                what_happened=f"Session '{session_id}' was not found.",
+                impact="No response can be recorded.",
+                preserved="No local data changed.",
+                next_action="Refresh Inbox and select an existing session.",
+            )
+        if decision == "accept" and not accepting_agent_id:
+            accepting_agent_id = row[1]
+        if decision == "accept" and not accepting_agent_id:
+            return False, None, RecoverableError(
+                what_happened="No receiving agent is selected for this session.",
+                impact="The incoming collaboration cannot become active.",
+                preserved="The session remains in peer review.",
+                next_action="Select an enabled local agent and retry acceptance.",
+            )
+
+        from kin.transport.v11 import respond_to_session
+
+        result = respond_to_session(
+            conn=conn,
+            vault_key=vault_key,
+            owner_identity_key=identity_key,
+            owner_x25519_privkey=x25519_key,
+            owner_username=own_username,
+            session_id=session_id,
+            decision=decision,
+            accepting_agent_id=accepting_agent_id,
+            reason_or_question=reason_or_question,
+            relay_url=relay_url or os.environ.get("KIN_RELAY_URL", DEFAULT_RELAY_URL),
+            now=now,
+            http_client=http_client,
+        )
+        if result.get("status") == "failed":
+            return False, result, RecoverableError(
+                what_happened="Session response delivery failed.",
+                impact="The peer has not received the response.",
+                preserved="The signed response remains in the durable outbound queue.",
+                next_action="Restore peer or relay connectivity; background synchronization will retry.",
+            )
+        return True, result, None
+    except Exception as exc:
+        return False, None, RecoverableError(
+            what_happened=f"Unable to {decision} session '{session_id}'.",
+            impact="The incoming session remains unchanged.",
+            preserved="No unsigned response was sent.",
+            next_action="Review the session, agent availability, and network status, then retry.",
             technical_detail=str(exc),
         )
     finally:

@@ -42,15 +42,24 @@ class DenyReasonModal(LifecycleWidgetMixin, ModalScreen[Optional[str]]):
     }
     """
 
-    def __init__(self, approval_id: str, **kwargs) -> None:
+    def __init__(
+        self,
+        approval_id: str,
+        *,
+        title: str = "DENY APPROVAL REQUEST",
+        prompt: str = "Enter a mandatory reason for denying this request:",
+        **kwargs,
+    ) -> None:
         super().__init__(**kwargs)
         self.approval_id = approval_id
+        self.title = title
+        self.prompt = prompt
 
     def compose(self) -> ComposeResult:
         err = self._c("state.error", "#f7768e")
         with Vertical(id="deny-container"):
-            yield Static(f"[bold {err}]DENY APPROVAL REQUEST [{self.approval_id[:8]}][/bold {err}]")
-            yield Static("Enter a mandatory reason for denying this request:")
+            yield Static(f"[bold {err}]{self.title} [{self.approval_id[:8]}][/bold {err}]")
+            yield Static(self.prompt)
             yield Input(placeholder="Reason for denial (required)...", id="deny-reason-input")
             yield Static("", id="deny-error-label")
             with Horizontal():

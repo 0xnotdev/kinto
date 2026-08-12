@@ -356,6 +356,7 @@ def test_cli_session_list_100_sessions_20_agents_under_two_seconds(
         ["session", "open"],
         ["session", "export"],
         ["session", "recover"],
+        ["session", "respond"],
         ["approval", "list"],
         ["approval", "decide"],
         ["agent", "list"],
@@ -381,6 +382,61 @@ def test_m6_named_scriptable_commands_expose_json_and_plain_contracts(
     assert result.exit_code == 0, result.stdout
     assert "--json" in result.stdout
     assert "--plain" in result.stdout
+
+
+def test_non_tty_session_accept_uses_requested_enabled_agent(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    profile_name = "cli-alice"
+    profile_dir = tmp_path / profile_name
+    _profile_with_real_identity_and_contact(profile_dir, profile_name)
+    conn = get_connection(profile_dir / "kin.db")
+    now = datetime.now(timezone.utc).isoformat()
+    conn.execute(
+        """INSERT INTO agents
+           (agent_id, name, adapter_type, enabled, availability, created_at, updated_at)
+           VALUES ('alice-agent', 'Alice Agent', 'embedded', 1, 'ready', ?, ?)""",
+        (now, now),
+    )
+    conn.execute(
+        """INSERT INTO sessions
+           (session_id, type, initiator_username, receiver_username, status,
+            receiver_agent_id, turn_limit, created_at, updated_at)
+           VALUES ('sess-incoming', 'ask', 'bob', 'alice', 'peer_review',
+                   'alice-agent', 12, ?, ?)""",
+        (now, now),
+    )
+    conn.commit()
+    conn.close()
+
+    captured: dict[str, object] = {}
+
+    def fake_respond_to_session(**kwargs):
+        captured.update(kwargs)
+        return {"session_id": "sess-incoming", "status": "delivered"}
+
+    monkeypatch.setattr("kin.transport.v11.respond_to_session", fake_respond_to_session)
+    runner = _runner_for_profile(monkeypatch, profile_dir)
+    result = runner.invoke(
+        app,
+        [
+            "--profile",
+            profile_name,
+            "session",
+            "respond",
+            "sess-incoming",
+            "--decision",
+            "accept",
+            "--json",
+        ],
+    )
+
+    assert result.exit_code == 0, result.stdout
+    assert json.loads(result.stdout)["ok"] is True
+    assert captured["owner_username"] == "alice"
+    assert captured["accepting_agent_id"] == "alice-agent"
+    assert captured["decision"] == "accept"
 
 
 def test_non_tty_pair_requires_and_records_exact_out_of_band_fingerprint(

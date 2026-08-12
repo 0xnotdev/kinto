@@ -2185,6 +2185,47 @@ def dispatch(
     if error:
         lines.extend([f"ERROR: {error.what_happened}", f"ACTION: {error.next_action}"])
     _emit_contract_output(payload, lines, json_output=json_output, plain=plain)
+
+
+@session_app.command("respond")
+def session_respond(
+    ctx: typer.Context,
+    session_id: str = typer.Argument(...),
+    decision: str = typer.Option(..., "--decision", help="accept, decline, or clarify"),
+    agent: Optional[str] = typer.Option(None, "--agent", help="Enabled local agent for acceptance; defaults to the requested receiver agent."),
+    reason: Optional[str] = typer.Option(None, "--reason", help="Decline reason or clarification text."),
+    json_output: bool = typer.Option(False, "--json"),
+    plain: bool = typer.Option(False, "--plain"),
+) -> None:
+    """Accept, decline, or clarify an incoming signed V1.1 session."""
+    from kin.tui.local_state import respond_to_session_action
+
+    ok, result, error = respond_to_session_action(
+        ctx.obj["profile_dir"],
+        ctx.obj["profile_name"],
+        session_id=session_id,
+        decision=decision,
+        accepting_agent_id=agent,
+        reason_or_question=reason,
+    )
+    payload = {
+        "schema_version": 1,
+        "ok": ok,
+        "session_id": session_id,
+        "decision": decision if ok else None,
+        "result": result,
+        "error": error.__dict__ if error else None,
+    }
+    lines = [
+        f"SESSION: {session_id}",
+        f"DECISION: {decision.upper()}",
+        f"STATUS: {'RECORDED' if ok else 'FAILED'}",
+    ]
+    if error:
+        lines.extend([f"ERROR: {error.what_happened}", f"ACTION: {error.next_action}"])
+    _emit_contract_output(payload, lines, json_output=json_output, plain=plain)
+    if not ok:
+        raise typer.Exit(1)
     if not ok:
         raise typer.Exit(1)
 

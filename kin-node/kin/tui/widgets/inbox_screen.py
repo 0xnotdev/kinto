@@ -26,6 +26,7 @@ from kin.tui.local_state import (
     get_needs_you_items,
     get_pending_approvals,
     parse_iso_utc,
+    respond_to_session_action,
 )
 from kin.tui.persistence import load_ui_preferences, save_ui_preferences
 from kin.tui.redaction import redact_ui_text
@@ -33,6 +34,7 @@ from kin.tui.state import ApprovalView, NeedsYouItem, RecoverableError
 from kin.tui.tokens import get_glyph
 from kin.tui.widgets.approval_card import ApprovalCardWidget
 from kin.tui.widgets.approval_modals import ApproveConfirmModal, DenyReasonModal, EditConstraintsModal
+from kin.tui.widgets.compose_modal import ComposeMessageModal
 from kin.tui.widgets.lifecycle import LifecycleWidgetMixin, WidgetLifecycleState
 
 
@@ -312,6 +314,84 @@ class InboxScreenWidget(LifecycleWidgetMixin, Static):
         except Exception:
             on_confirm(True)
 
+    def _execute_session_response(
+        self,
+        item: NeedsYouItem,
+        decision: str,
+        reason_or_question: Optional[str] = None,
+    ) -> None:
+        ok, _result, error = respond_to_session_action(
+            self.profile_dir,
+            self.profile_name,
+            session_id=item.session_id,
+            decision=decision,
+            reason_or_question=reason_or_question,
+        )
+        if ok:
+            verb = {"accept": "Accepted", "decline": "Declined", "clarify": "Clarified"}[decision]
+            self.last_action_message = f"{verb} session: {item.session_id[:8]}"
+        else:
+            self.last_action_message = (
+                f"Session response failed: {error.what_happened if error else 'Unknown error'}"
+            )
+        self._publish_action_result(ok)
+        self.refresh()
+
+    def handle_accept_session(self) -> None:
+        """Accept the selected incoming request using its requested local agent."""
+        item = self.get_selected_needs_you()
+        if item is None or item.kind != "session_acceptance":
+            return
+
+        def on_confirm(confirmed: bool) -> None:
+            if confirmed:
+                self._execute_session_response(item, "accept")
+
+        modal = ApproveConfirmModal(
+            title="ACCEPT INCOMING SESSION",
+            description=f"{item.human_readable_reason}? Confirm the exact local agent before activation.",
+        )
+        try:
+            self.app.push_screen(modal, on_confirm)
+        except Exception:
+            on_confirm(True)
+
+    def handle_decline_session(self) -> None:
+        """Decline the selected incoming request with an explicit reason."""
+        item = self.get_selected_needs_you()
+        if item is None or item.kind != "session_acceptance":
+            return
+
+        def on_submit(reason: Optional[str]) -> None:
+            if reason:
+                self._execute_session_response(item, "decline", reason)
+
+        modal = DenyReasonModal(
+            approval_id=item.session_id,
+            title="DECLINE INCOMING SESSION",
+            prompt="Enter a mandatory reason to send to the session initiator:",
+        )
+        try:
+            self.app.push_screen(modal, on_submit)
+        except Exception:
+            pass
+
+    def handle_clarification(self) -> None:
+        """Send a reviewed clarification for the selected session item."""
+        item = self.get_selected_needs_you()
+        if item is None or item.kind not in {"session_acceptance", "clarification"}:
+            return
+
+        def on_submit(message: Optional[str]) -> None:
+            if message:
+                self._execute_session_response(item, "clarify", message)
+
+        modal = ComposeMessageModal(item.session_id, is_clarification=True)
+        try:
+            self.app.push_screen(modal, on_submit)
+        except Exception:
+            pass
+
     def on_key(self, event: Key) -> None:
         if self.lifecycle_state == WidgetLifecycleState.DISABLED:
             return
@@ -337,6 +417,17 @@ class InboxScreenWidget(LifecycleWidgetMixin, Static):
                 event.stop()
             elif event.key in ("b", "B"):
                 self.handle_always_allow_bounded()
+                event.stop()
+        elif self.active_lane == "needs_you":
+            item = self.get_selected_needs_you()
+            if item and item.kind == "session_acceptance" and event.key in ("a", "A"):
+                self.handle_accept_session()
+                event.stop()
+            elif item and item.kind == "session_acceptance" and event.key in ("d", "D"):
+                self.handle_decline_session()
+                event.stop()
+            elif item and item.kind in {"session_acceptance", "clarification"} and event.key in ("c", "C"):
+                self.handle_clarification()
                 event.stop()
 
     def render(self) -> Table | Panel:
@@ -385,7 +476,8 @@ class InboxScreenWidget(LifecycleWidgetMixin, Static):
                 lines.append(f"RESULT: {self.last_action_message}")
             lines.append(
                 "ACTIONS: Tab/Left/Right switch queue | j/k navigate | "
-                "a Approve | d Deny | e Edit | b Bounded | Esc Back"
+                "Needs You: a Accept | d Decline | c Clarify | "
+                "Approvals: a Approve | d Deny | e Edit | b Bounded | Esc Back"
             )
             return "\n".join(lines)
 
