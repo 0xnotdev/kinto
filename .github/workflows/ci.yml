@@ -96,6 +96,19 @@ jobs:
             & $python -m pip install $wheel
           }
           & $kin --version
+          & $python -c "from kin.node.app import app; from kin.tui.app import KinApp; assert app.version == '1.1.0'; assert KinApp.TITLE"
+      - name: Install relay wheel into clean environment
+        shell: pwsh
+        run: |
+          python -m venv .relay-wheel-test
+          $python = if ($IsWindows) { '.relay-wheel-test\Scripts\python.exe' } else { '.relay-wheel-test/bin/python' }
+          $wheel = (Get-ChildItem release-ci/kin_relay-1.1.0-*.whl | Select-Object -First 1).FullName
+          if ($IsWindows) {
+            & $python -m pip install --constraint release/requirements-windows.lock $wheel
+          } else {
+            & $python -m pip install $wheel
+          }
+          & $python -c "from kin_relay.app import app; assert app.version == '1.1.0'; assert any(route.path == '/relay/inbox' for route in app.routes)"
       - name: Audit exact Windows release lock
         if: runner.os == 'Windows'
         run: |
