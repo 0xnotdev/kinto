@@ -372,17 +372,22 @@ def test_cli_session_list_100_sessions_20_agents_under_two_seconds(
 def test_m6_named_scriptable_commands_expose_json_and_plain_contracts(
     command: list[str],
 ) -> None:
-    # Rich help rendering depends on the detected terminal width.  Pin it so
-    # CI and local non-TTY captures exercise the same complete option table.
-    result = CliRunner().invoke(
-        app,
-        [*command, "--help"],
-        color=False,
-        terminal_width=160,
-    )
-    assert result.exit_code == 0, result.stdout
-    assert "--json" in result.stdout
-    assert "--plain" in result.stdout
+    # Assert against Click's registered command contract. Rich help wraps and
+    # truncates differently across terminal implementations even when Click's
+    # test width is pinned, while the option registry is the shipped API.
+    from typer.main import get_command
+
+    registered = get_command(app)
+    for name in command:
+        assert hasattr(registered, "commands")
+        registered = registered.commands[name]
+    option_names = {
+        option_name
+        for parameter in registered.params
+        for option_name in getattr(parameter, "opts", ())
+    }
+    assert "--json" in option_names
+    assert "--plain" in option_names
 
 
 def test_non_tty_session_accept_uses_requested_enabled_agent(
