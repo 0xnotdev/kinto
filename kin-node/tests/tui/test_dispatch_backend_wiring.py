@@ -160,3 +160,44 @@ def test_dispatch_invalid_session_type_rejected(tmp_path: Path):
     assert ok is False
     assert err is not None
     assert "invalid session parameter" in err.what_happened.lower()
+
+
+def test_dispatch_passes_configured_relay_to_transport(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Initial dispatch retains the direct -> relay -> local durable fallback path."""
+    prof_dir = tmp_path / "profiles" / "relay_user"
+    setup_profile_identity(prof_dir, "relay_user")
+    conn = open_profile_db(prof_dir / "kin.db")
+    peer_key = "00" * 32
+    conn.execute(
+        """INSERT INTO contacts
+           (username, display_name, public_key, x25519_public_key, endpoint,
+            autonomy_level, fingerprint_verified_at)
+           VALUES ('bob', 'Bob', ?, ?, 'https://bob.example',
+                   'always_ask', '2026-08-12T00:00:00Z')""",
+        (peer_key, peer_key),
+    )
+    conn.commit()
+    conn.close()
+    captured: dict[str, object] = {}
+
+    def fake_dispatch_session(**kwargs):
+        captured.update(kwargs)
+        return {"session_id": "sess_relay", "status": "queued"}
+
+    monkeypatch.setenv("KIN_RELAY_URL", "https://relay.example")
+    monkeypatch.setattr("kin.transport.v11.dispatch_session", fake_dispatch_session)
+
+    ok, result, err = dispatch_new_session(
+        prof_dir,
+        "relay_user",
+        peer_username="bob",
+        sender_agent_id="agent1",
+        receiver_agent_id="bob-agent",
+        session_type="ask",
+        goal="Test relay fallback",
+    )
+
+    assert ok is True
+    assert err is None
+    assert result == {"session_id": "sess_relay", "status": "queued"}
+    assert captured["relay_url"] == "https://relay.example"

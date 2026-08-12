@@ -1042,6 +1042,7 @@ def dispatch_new_session(
             max_turns=max_turns,
             http_client=http_client,
             context_pack=context_pack,
+            relay_url=os.environ.get("KIN_RELAY_URL", DEFAULT_RELAY_URL),
         )
         return True, result, None
     except CapabilityMismatchError as exc:
