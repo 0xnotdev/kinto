@@ -41,7 +41,9 @@ def compute_availability(
         return AgentAvailability.POLICY_BLOCKED
 
     if isinstance(card.adapter, EmbeddedAdapterConfig):
-        if card.adapter.provider.lower() not in {"local", "ollama", "lm_studio"}:
+        # Supported remote product presets have an explicit credential contract.
+        # Imported custom/LiteLLM providers retain their adapter-defined seam.
+        if card.adapter.provider.lower() in {"openrouter", "openai"}:
             try:
                 if not load_llm_api_key(profile, card.adapter.provider):
                     return AgentAvailability.NEEDS_KEY

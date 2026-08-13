@@ -5,11 +5,13 @@ import json
 import pytest
 
 from kin.agent_registry.loader import load_card_file
+from kin.agent_registry.availability import compute_availability
 from kin.identity.storage import load_llm_api_key
 from kin.onboarding.agents import create_embedded_agent
 from kin.onboarding.invites import KinInvite, create_invite, parse_invite
 from kin.onboarding.providers import connect_provider
 from kin.storage.db import create_schema, get_connection
+from kin.schemas import AgentAvailability, AgentCard
 from kin.tui.first_flight import FirstFlightController
 
 
@@ -77,3 +79,14 @@ def test_local_provider_is_keyless_but_paid_provider_is_not(tmp_path):
     connect_provider("local-owner", "ollama", None)
     with pytest.raises(ValueError, match="required"):
         connect_provider("local-owner", "openai", None)
+
+
+def test_supported_remote_provider_agent_needs_key_when_credential_is_missing():
+    card = AgentCard.model_validate({
+        "schema_version": "1.1", "id": "remote", "name": "Remote", "description": "Remote",
+        "adapter": {"type": "embedded", "provider": "openai", "model": "gpt-4o-mini"},
+        "capabilities": {},
+        "boundaries": {"max_runtime_seconds": 300, "max_artifact_bytes": 1048576},
+        "autonomy": {},
+    })
+    assert compute_availability(card, "missing-key") is AgentAvailability.NEEDS_KEY
