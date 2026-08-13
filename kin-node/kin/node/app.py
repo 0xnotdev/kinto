@@ -54,6 +54,18 @@ def _synchronize_once(app: FastAPI) -> dict[str, object]:
             return ed25519.Ed25519PublicKey.from_public_bytes(bytes.fromhex(row[0]))
 
         with httpx.Client(timeout=10.0) as transport_client:
+            from cryptography.hazmat.primitives.asymmetric import x25519
+
+            directory_response = transport_client.post(
+                f"{relay_url}/directory/register",
+                json={
+                    "username": username,
+                    "public_key": owner_key.public_key().public_bytes_raw().hex(),
+                    "x25519_public_key": x25519.X25519PrivateKey.from_private_bytes(owner_x25519).public_key().public_bytes_raw().hex(),
+                    "endpoint": get_setting(conn, "public_endpoint") or "",
+                },
+            )
+            directory_response.raise_for_status()
             retry_outbound_queue(
                 conn,
                 vault_key,

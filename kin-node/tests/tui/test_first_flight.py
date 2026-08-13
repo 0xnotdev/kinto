@@ -281,8 +281,8 @@ def test_first_flight_skip_and_return(tmp_path: Path):
     prefs = controller.mark_progress("relay_checked", True)
     prefs = controller.mark_progress("pairing_skipped", True)
 
-    # Step advances to demo
-    assert controller.determine_start_step(prefs) == "demo"
+    # Product flow advances directly to the first real collaboration guide.
+    assert controller.determine_start_step(prefs) == "guided_dispatch"
 
     # Un-skip pairing -> steps return to pairing
     prefs = controller.mark_progress("pairing_skipped", False)
@@ -328,10 +328,13 @@ def test_first_flight_persistence_zero_secrets_leakage(tmp_path: Path, monkeypat
 async def test_production_launcher_first_flight_is_keyboard_reachable_and_completes(
     tmp_path: Path,
     build_tui_app,
+    monkeypatch: pytest.MonkeyPatch,
 ):
     profile_dir = tmp_path / "profiles" / "keyboard_owner"
-    card_path = tmp_path / "keyboard-agent.yaml"
+    card_path = tmp_path / "test-agent.yaml"
     card_path.write_text(SAMPLE_AGENT_YAML, encoding="utf-8")
+    FirstFlightController("keyboard_owner", profile_dir).connect_agent_card(card_path)
+    monkeypatch.setattr(FirstFlightController, "check_username_available", lambda self, username, client=None: None)
     app = build_tui_app(
         profile_name="keyboard_owner",
         profile_dir=profile_dir,
@@ -345,6 +348,10 @@ async def test_production_launcher_first_flight_is_keyboard_reachable_and_comple
 
         await pilot.press("c")
         assert isinstance(app.screen, FirstFlightFieldsModal)
+        app.screen.query_one("#ff-username", Input).value = "keyboard_owner"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert isinstance(app.screen, FirstFlightFieldsModal)
         phrase_words = wizard.active_phrase.split()
         requested = [phrase_words[index] for index in wizard.verification_indices]
         app.screen.query_one("#ff-word1", Input).value = requested[0]
@@ -354,13 +361,10 @@ async def test_production_launcher_first_flight_is_keyboard_reachable_and_comple
         await pilot.pause()
         assert wizard.current_step == "agent"
 
-        await pilot.press("i")
-        app.screen.query_one("#ff-path", Input).value = str(card_path)
-        await pilot.press("enter")
-        await pilot.pause()
+        await pilot.press("n")
         assert wizard.current_step == "relay"
 
-        await pilot.press("s", "s", "s", "f")
+        await pilot.press("s", "s", "f")
         assert wizard.current_step == "complete"
         await pilot.press("enter")
         await pilot.pause()

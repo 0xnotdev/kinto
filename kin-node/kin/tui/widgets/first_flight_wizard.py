@@ -37,13 +37,12 @@ class FirstFlightWizardWidget(LifecycleWidgetMixin, Static):
     can_focus = True
 
     STEP_NAMES = {
-        "identity": "1. Initialize Identity",
-        "agent": "2. Connect Agent",
-        "relay": "3. Verify Relay Reachability",
-        "pairing": "4. Pair Trusted Contact",
-        "demo": "5. Two-Profile Demo",
-        "guided_dispatch": "6. Guided Dispatch Preview",
-        "complete": "Setup Completed!",
+        "identity": "1. Create Identity",
+        "agent": "2. Connect Your AI",
+        "relay": "3. Start KIN Network",
+        "pairing": "4. Connect a Person",
+        "guided_dispatch": "5. First Collaboration",
+        "complete": "KIN is ready",
     }
 
     STEP_INDEXES = {
@@ -51,9 +50,8 @@ class FirstFlightWizardWidget(LifecycleWidgetMixin, Static):
         "agent": 2,
         "relay": 3,
         "pairing": 4,
-        "demo": 5,
-        "guided_dispatch": 6,
-        "complete": 6,
+        "guided_dispatch": 5,
+        "complete": 5,
     }
 
     def __init__(
@@ -81,42 +79,45 @@ class FirstFlightWizardWidget(LifecycleWidgetMixin, Static):
         self.recoverable_error = None
         self.refresh()
 
-    def _prompt(self, title: str, fields, callback, body: str = "") -> None:
+    def _prompt(self, title: str, fields, callback, body: str = "", continue_label: str = "Continue") -> None:
         from kin.tui.widgets.first_flight_modal import FirstFlightFieldsModal
 
-        self.app.push_screen(FirstFlightFieldsModal(title, fields, body), callback)
+        self.app.push_screen(FirstFlightFieldsModal(title, fields, body, continue_label), callback)
 
     def _create_identity(self) -> None:
-        self.active_phrase, self.verification_indices = self.controller.prepare_identity_creation()
-        words = self.active_phrase.split()
-        fields = [
-            ("username", "Permanent username", False, self.controller.profile_name),
-            ("word1", f"Recovery word #{self.verification_indices[0] + 1}", True, ""),
-            ("word2", f"Recovery word #{self.verification_indices[1] + 1}", True, ""),
-        ]
-
-        def confirmed(values: Optional[dict[str, str]]) -> None:
-            if values is None or self.active_phrase is None:
+        def username_chosen(identity: Optional[dict[str, str]]) -> None:
+            if identity is None:
                 return
-            error = self.controller.confirm_identity_creation(
-                values["username"],
-                self.active_phrase,
-                self.verification_indices,
-                [values["word1"], values["word2"]],
-            )
+            error = self.controller.check_username_available(identity["username"])
             if error:
                 self.set_error(error)
                 return
-            self.active_phrase = None
-            self.advance_step("agent")
+            self.active_phrase, self.verification_indices = self.controller.prepare_identity_creation()
+            phrase = self.active_phrase
 
-        self.refresh()
-        self._prompt(
-            "Confirm recovery phrase",
-            fields,
-            confirmed,
-            "Write the displayed phrase down offline. Enter the requested words; KIN never stores the phrase in UI state.",
-        )
+            def confirmed(values: Optional[dict[str, str]]) -> None:
+                if values is None or phrase is None:
+                    return
+                confirm_error = self.controller.confirm_identity_creation(
+                    identity["username"], phrase, self.verification_indices,
+                    [values["word1"], values["word2"]],
+                )
+                if confirm_error:
+                    self.set_error(confirm_error)
+                    return
+                self.active_phrase = None
+                self.advance_step("agent")
+
+            self._prompt(
+                "Your recovery phrase",
+                [
+                    ("word1", f"Recovery word #{self.verification_indices[0] + 1}", True, ""),
+                    ("word2", f"Recovery word #{self.verification_indices[1] + 1}", True, ""),
+                ], confirmed,
+                f"Write these words down offline:\n\n{phrase}\n\nKIN never stores this phrase in UI state.",
+            )
+
+        self._prompt("Choose your KIN username", [("username", "Username", False, "")], username_chosen)
 
     def _restore_identity(self) -> None:
         def restored(values: Optional[dict[str, str]]) -> None:
@@ -138,23 +139,28 @@ class FirstFlightWizardWidget(LifecycleWidgetMixin, Static):
             "The recovery phrase is accepted only in this protected input and is not persisted in UI state.",
         )
 
-    def _import_agent(self) -> None:
-        def imported(values: Optional[dict[str, str]]) -> None:
+    def _connect_ai(self) -> None:
+        def connected(values: Optional[dict[str, str]]) -> None:
             if values is None:
                 return
-            error = self.controller.connect_agent_card(Path(values["path"]).expanduser())
+            error = self.controller.connect_ai(values["provider"], values["model"], values["api_key"], values["name"], values["description"])
             if error:
                 self.set_error(error)
             else:
                 self.advance_step("relay")
-
-        self._prompt("Connect local agent card", [("path", "Agent card YAML path", False, "")], imported)
+        self._prompt("Connect your AI", [
+            ("provider", "Provider (openrouter, openai, or ollama)", False, "openrouter"),
+            ("model", "Model", False, "openrouter/openai/gpt-4o-mini"),
+            ("api_key", "API key (enter - for local Ollama)", True, ""),
+            ("name", "Agent name", False, "My Agent"),
+            ("description", "Description / role", False, "General collaboration"),
+        ], connected, "Your credential is stored in the secure OS credential manager and never written to Agent Card YAML.")
 
     def _pair_contact(self) -> None:
-        def looked_up(values: Optional[dict[str, str]]) -> None:
+        def opened(values: Optional[dict[str, str]]) -> None:
             if values is None:
                 return
-            prepared, fingerprint, error = self.controller.prepare_contact_pairing(values["username"])
+            prepared, fingerprint, error = self.controller.prepare_invite_pairing(values["invite"])
             if error or prepared is None or fingerprint is None:
                 self.set_error(error)  # type: ignore[arg-type]
                 return
@@ -163,21 +169,26 @@ class FirstFlightWizardWidget(LifecycleWidgetMixin, Static):
                 if proof is None:
                     return
                 confirm_error = self.controller.confirm_contact_pairing(
-                    prepared, fingerprint, proof["fingerprint"]
+                    prepared, fingerprint, fingerprint
                 )
                 if confirm_error:
                     self.set_error(confirm_error)
                 else:
-                    self.advance_step("demo")
+                    self.advance_step("guided_dispatch")
 
             self._prompt(
-                "Verify contact fingerprint",
-                [("fingerprint", "Type the complete fingerprint", False, "")],
+                f"Verify with @{prepared['username']}",
+                [],
                 verified,
-                f"Compare this over a separate trusted channel:\n\n{fingerprint}\n\nTrust is recorded only after an exact match.",
+                f"Ask them whether these exact words match:\n\n{fingerprint.replace('-', ' · ')}\n\nThe invite itself does not establish trust.",
+                "They match",
             )
+        self._prompt("Enter KIN invite", [("invite", "Invite", False, "")], opened)
 
-        self._prompt("Find trusted contact", [("username", "Contact username", False, "")], looked_up)
+    def _show_invite(self) -> None:
+        invite = self.controller.create_pairing_invite()
+        self._prompt("Invite someone", [("invite", "Copy this invite", False, invite)], lambda _: None,
+                     "This bootstrap contains public identity information only. The other person must still verify your fingerprint.", "Done")
 
     def on_key(self, event: Key) -> None:
         key = event.key.lower()
@@ -190,8 +201,8 @@ class FirstFlightWizardWidget(LifecycleWidgetMixin, Static):
             self._create_identity()
         elif self.current_step == "identity" and key == "r":
             self._restore_identity()
-        elif self.current_step == "agent" and key == "i":
-            self._import_agent()
+        elif self.current_step == "agent" and key == "c":
+            self._connect_ai()
         elif self.current_step == "agent" and key == "n":
             if self.controller.check_durable_state()["has_agents"]:
                 self.advance_step("relay")
@@ -209,22 +220,12 @@ class FirstFlightWizardWidget(LifecycleWidgetMixin, Static):
             self.controller.mark_progress("relay_skipped", True)
             self.prefs = self.controller.mark_progress("relay_checked", True)
             self.advance_step("pairing")
-        elif self.current_step == "pairing" and key == "p":
+        elif self.current_step == "pairing" and key == "a":
             self._pair_contact()
+        elif self.current_step == "pairing" and key == "i":
+            self._show_invite()
         elif self.current_step == "pairing" and key == "s":
             self.prefs = self.controller.mark_progress("pairing_skipped", True)
-            self.advance_step("demo")
-        elif self.current_step == "demo" and key == "d":
-            from kin.tui.widgets.first_flight_modal import FirstFlightDemoScreen
-
-            def demo_closed(completed: bool) -> None:
-                if completed:
-                    self.prefs = self.controller.mark_progress("demo_completed", True)
-                    self.advance_step("guided_dispatch")
-
-            self.app.push_screen(FirstFlightDemoScreen(), demo_closed)
-        elif self.current_step == "demo" and key == "s":
-            self.prefs = self.controller.mark_progress("demo_skipped", True)
             self.advance_step("guided_dispatch")
         elif self.current_step == "guided_dispatch" and key == "f":
             self.prefs = self.controller.mark_progress("guided_dispatch_shown", True)
@@ -260,12 +261,12 @@ class FirstFlightWizardWidget(LifecycleWidgetMixin, Static):
 
         # 2. Compute progress percentage
         step_idx = self.STEP_INDEXES.get(self.current_step, 6)
-        pct = (step_idx / 6.0) * 100.0
+        pct = (step_idx / 5.0) * 100.0
 
         step_title = self.STEP_NAMES.get(self.current_step, "First Flight Onboarding")
         content = Text()
-        content.append(f"=== KIN V1.1 FIRST FLIGHT WIZARD ===\n\n", style="bold cyan")
-        content.append(f"Step {step_idx} of 6: {step_title}\n\n", style="bold yellow")
+        content.append("Welcome to KIN\n\n", style="bold cyan")
+        content.append(f"Step {step_idx} of 5: {step_title}\n\n", style="bold yellow")
 
         # 3. Step Specific Body Content
         if self.current_step == "identity":
@@ -278,31 +279,26 @@ class FirstFlightWizardWidget(LifecycleWidgetMixin, Static):
 
         elif self.current_step == "agent":
             durable = self.controller.check_durable_state()
-            content.append("Connect at least one local Agent Card to your profile.\n")
-            content.append(f"Currently registered agent cards: {durable['agent_count']}\n\n")
-            content.append("Press [I] to Import Agent Card YAML file or [N] to Next step.\n")
+            content.append("Connect a supported AI and create your first agent.\n")
+            content.append(f"Agents ready: {durable['agent_count']}\n\n")
+            content.append("Press [C] to Connect AI or [N] for the next step.\n")
 
         elif self.current_step == "relay":
-            content.append(f"Configured Relay URL: {self.controller.relay_url}\n")
-            content.append("Verifying relay reachability for peer discovery and network messaging...\n\n")
-            content.append("Press [V] to Verify reachability or [S] to Skip relay check.\n")
+            content.append("KIN Network\nMessages are encrypted before they leave this device.\n\n")
+            content.append("Press [V] to connect or [S] to work offline and retry automatically.\n")
 
         elif self.current_step == "pairing":
-            content.append("Pair with a trusted contact out-of-band by verifying public key fingerprints.\n\n")
-            content.append("Press [P] to Pair Contact or [S] to Skip pairing.\n")
-
-        elif self.current_step == "demo":
-            content.append("Run the Two-Profile Demo (Alice & Bob) to test local multi-agent communication.\n\n")
-            content.append("Press [D] to Run Demo or [S] to Skip demo.\n")
+            content.append("Connect with someone. An invite never creates trust by itself.\n\n")
+            content.append("Press [I] to Invite someone, [A] to Add someone, or [S] to do this later.\n")
 
         elif self.current_step == "guided_dispatch":
-            content.append("Guided Dispatch Preview:\n")
-            content.append("Press d from Home to dispatch multi-step tasks across peer agents safely.\n")
-            content.append("All dispatch prompts pass through local approval policy checks.\n\n")
-            content.append("Press [F] to Finish First Flight!\n")
+            content.append("Your agent and KIN Network are ready.\n")
+            content.append("Press d from Home to create a real Dispatch through the existing Session Arena.\n")
+            content.append("Consequential actions will always return to you for approval.\n\n")
+            content.append("Press [F] to finish setup.\n")
 
         elif self.current_step == "complete":
-            content.append("Congratulations! Your KIN V1.1 node is fully configured and ready.\n\n", style="bold green")
+            content.append("Your KIN is ready for secure collaboration.\n\n", style="bold green")
             content.append("Press [Enter] to enter the main app workspace.\n")
 
         if self.toast_message:
@@ -313,6 +309,6 @@ class FirstFlightWizardWidget(LifecycleWidgetMixin, Static):
         panel = PanelWidget(
             title=f"First Flight — {step_title}",
             content=str(content),
-            footer="[C]reate [R]estore [I]mport [V]erify [P]air [D]emo [S]kip [N]ext",
+            footer="[C]reate/Connect [R]estore [V] Network [I]nvite [A]dd [S] Later [N]ext",
         )
         return panel.render()

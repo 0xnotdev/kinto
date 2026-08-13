@@ -25,11 +25,12 @@ class FirstFlightFieldsModal(LifecycleWidgetMixin, ModalScreen[Optional[dict[str
     .first-flight-input { margin: 0 0 1 0; }
     """
 
-    def __init__(self, title: str, fields: list[tuple[str, str, bool, str]], body: str = "") -> None:
+    def __init__(self, title: str, fields: list[tuple[str, str, bool, str]], body: str = "", continue_label: str = "Continue") -> None:
         super().__init__()
         self.prompt_title = title
         self.fields = fields
         self.body = body
+        self.continue_label = continue_label
 
     def compose(self) -> ComposeResult:
         with Vertical(id="first-flight-fields"):
@@ -39,12 +40,13 @@ class FirstFlightFieldsModal(LifecycleWidgetMixin, ModalScreen[Optional[dict[str
                 yield Input(value=value, password=secret, id=f"ff-{field_id}", classes="first-flight-input")
             yield Static("", id="ff-error")
             with Horizontal():
-                yield Button("Continue", id="ff-continue", variant="primary")
+                yield Button(self.continue_label, id="ff-continue", variant="primary")
                 yield Button("Cancel", id="ff-cancel")
 
     def on_mount(self) -> None:
-        first = self.query(Input).first()
-        if first:
+        inputs = list(self.query(Input))
+        first = inputs[0] if inputs else None
+        if first is not None:
             first.focus()
 
     def submit(self) -> None:
@@ -52,7 +54,7 @@ class FirstFlightFieldsModal(LifecycleWidgetMixin, ModalScreen[Optional[dict[str
             field_id: self.query_one(f"#ff-{field_id}", Input).value.strip()
             for field_id, _, _, _ in self.fields
         }
-        if any(not value for value in values.values()):
+        if values and any(not value for value in values.values()):
             self.query_one("#ff-error", Static).update("Every field is required.")
             return
         self.dismiss(values)

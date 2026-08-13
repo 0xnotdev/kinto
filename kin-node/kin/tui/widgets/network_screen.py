@@ -11,6 +11,7 @@ from typing import List, Optional
 from rich.panel import Panel
 from rich.table import Table
 from textual.widgets import Static
+from textual.events import Key
 
 from kin.tui.local_state import (
     get_local_contacts_summaries,
@@ -54,6 +55,7 @@ class NetworkScreenWidget(LifecycleWidgetMixin, Static):
         self.profile_dir = profile_dir or (Path.home() / ".kin" / "profiles" / profile_name)
         self._contacts_override = contacts
         self.selected_username = selected_username
+        self.recoverable_error = None
 
         self.set_lifecycle_state(WidgetLifecycleState.NORMAL)
 
@@ -61,6 +63,45 @@ class NetworkScreenWidget(LifecycleWidgetMixin, Static):
         if self._contacts_override is not None:
             return self._contacts_override
         return get_local_contacts_summaries(self.profile_dir, self.profile_name)
+
+    def on_key(self, event: Key) -> None:
+        key = event.key.lower()
+        if key not in {"i", "a"}:
+            return
+        from kin.tui.first_flight import FirstFlightController
+        from kin.tui.widgets.first_flight_modal import FirstFlightFieldsModal
+        controller = FirstFlightController(self.profile_name, self.profile_dir)
+        if key == "i":
+            invite = controller.create_pairing_invite()
+            self.app.push_screen(FirstFlightFieldsModal(
+                "Invite someone", [("invite", "Copy this invite", False, invite)],
+                "This is public bootstrap data. Both people still verify the same four words.", "Done"
+            ), lambda _: None)
+        else:
+            def opened(values):
+                if not values:
+                    return
+                prepared, fingerprint, error = controller.prepare_invite_pairing(values["invite"])
+                if error or not prepared or not fingerprint:
+                    self.recoverable_error = error
+                    self.set_lifecycle_state(WidgetLifecycleState.RECOVERABLE_ERROR)
+                    self.refresh()
+                    return
+                def verified(proof):
+                    if proof is not None:
+                        confirm_error = controller.confirm_contact_pairing(prepared, fingerprint, fingerprint)
+                        if confirm_error:
+                            self.recoverable_error = confirm_error
+                            self.set_lifecycle_state(WidgetLifecycleState.RECOVERABLE_ERROR)
+                            self.refresh()
+                        else:
+                            self.refresh()
+                self.app.push_screen(FirstFlightFieldsModal(
+                    f"Verify with @{prepared['username']}", [],
+                    f"Compare these exact words over a separate channel:\n\n{fingerprint.replace('-', ' · ')}", "They match"
+                ), verified)
+            self.app.push_screen(FirstFlightFieldsModal("Add someone", [("invite", "KIN invite", False, "")]), opened)
+        event.stop()
 
     def render(self) -> Panel | Table:
         accent = self._c("accent.primary", "#bb9af7")
@@ -78,12 +119,10 @@ class NetworkScreenWidget(LifecycleWidgetMixin, Static):
         # Unpaired State (§14.6 Phase D2.3)
         if len(contacts) == 0:
             return Panel(
-                f"[bold {warn}]ZERO PAIRED TRUSTED CONTACTS[/bold {warn}]\n\n"
-                "You currently have no paired contacts in your network.\n"
-                "To pair a contact:\n"
-                f" • Run [bold {accent}]kin pair <code>[/bold {accent}] in your terminal\n"
-                " • Or complete First Flight's guided pairing step.\n\n"
-                "[dim]Next Action: Pair a contact via CLI to begin peer collaboration.[/dim]",
+                f"[bold {warn}]NO PEOPLE CONNECTED YET[/bold {warn}]\n\n"
+                f"[bold {accent}]Press [I] Invite someone[/bold {accent}]\n"
+                f"[bold {accent}]Press [A] Add someone[/bold {accent}]\n\n"
+                "Messages are encrypted before they leave this device. An invite never creates trust; both people explicitly verify the same four words.",
                 title=f"[bold {ok}]Network & Trusted Contacts[/bold {ok}]",
                 border_style="yellow",
             )
@@ -94,10 +133,10 @@ class NetworkScreenWidget(LifecycleWidgetMixin, Static):
             show_edge=True,
         )
         table.add_column("Contact", style="bold white")
-        table.add_column("Autonomy", style=accent)
-        table.add_column("Fingerprint", style=f"bold {warn}")
-        table.add_column("Reachability (Cached)", style=hl)
-        table.add_column("Peer Cards Alert", style=f"bold {ok}")
+        table.add_column("Trust", style=accent)
+        table.add_column("Verification words", style=f"bold {warn}")
+        table.add_column("Network", style=hl)
+        table.add_column("Agents", style=f"bold {ok}")
 
         for c in contacts:
             recency = get_peer_capabilities_recency(self.profile_dir, c.username)
@@ -113,8 +152,8 @@ class NetworkScreenWidget(LifecycleWidgetMixin, Static):
 
             table.add_row(
                 f"{safe_display} (@{c.username})",
-                c.autonomy_level,
-                safe_fp,
+                "Verified",
+                safe_fp.replace("-", " · "),
                 reach_str,
                 alert_str,
             )
