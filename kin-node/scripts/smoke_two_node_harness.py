@@ -105,6 +105,7 @@ class TwoNodeSmokeHarness:
                 "KIN_UNSAFE_TEST_KEYRING": "1",
                 "KIN_TEST_KEYRING_PATH": str(home / "keyring.json"),
                 "KIN_FAKE_LLM_RESPONSE": json.dumps({"reply": "4", "message_type": "answer"}),
+                "KIN_UNSAFE_TEST_LLM": "1",
                 "PYTHONPATH": python_path,
             }
         )

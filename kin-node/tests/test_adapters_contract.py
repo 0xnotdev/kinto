@@ -32,6 +32,7 @@ from kin.schemas import (
     AutonomyLevel,
     EmbeddedAdapterConfig,
     LocalCommandAdapterConfig,
+    MessageKind,
     SdkAdapterConfig,
     WebhookAdapterConfig,
 )
@@ -311,6 +312,26 @@ def test_embedded_adapter_uses_profile_key_and_card_timeout(monkeypatch):
     assert response.message.content == "bounded embedded result"
     assert observed["api_key"] == "profile-api-key"
     assert observed["timeout"] == 7
+
+
+def test_embedded_adapter_guarded_fake_uses_real_adapter_path(monkeypatch):
+    monkeypatch.setenv("KIN_UNSAFE_TEST_LLM", "1")
+    monkeypatch.setenv("KIN_FAKE_LLM_RESPONSE", '{"reply":"bounded fake answer","message_type":"answer"}')
+    card = _make_card("embedded")
+
+    response = EmbeddedAdapter(card, profile_name="alice").invoke(
+        AdapterRequest(
+            session={"id": "s1", "type": "ask", "turn": 1},
+            self_participant={"agent_id": "test_ag", "card_snapshot": {}},
+            peer={"person": "bob", "agent_id": "bob_agent", "card_snapshot": {}},
+            objective="candidate E2E adapter path",
+        )
+    )
+
+    assert response.message is not None
+    assert response.message.kind == MessageKind.ANSWER
+    assert response.message.content == "bounded fake answer"
+    assert response.events[0].label == "Completed guarded deterministic test inference"
 
 
 from kin.schemas import RiskLabel

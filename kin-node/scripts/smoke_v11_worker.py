@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import sys
 from typing import Any
 
 import httpx
@@ -156,6 +157,12 @@ def main() -> None:
     message_parser.add_argument("--actor-agent", required=True)
     message_parser.add_argument("--text", required=True)
 
+    advance_parser = subparsers.add_parser("advance")
+    advance_parser.add_argument("--session", required=True)
+
+    subparsers.add_parser("runtime-status")
+    subparsers.add_parser("runtime-stop")
+
     relay_inbox_parser = subparsers.add_parser("relay-inbox")
     relay_inbox_parser.add_argument("--relay-url")
 
@@ -191,7 +198,9 @@ def main() -> None:
     args = parser.parse_args()
     conn, vault_key, identity_key, x25519_key, username = _profile_context(args.profile)
     try:
-        relay_url = os.environ.get("KIN_RELAY_URL")
+        from kin.network.config import resolve_network_config
+
+        relay_url = resolve_network_config().relay_url
         if args.operation == "sync-cards":
             result = sync_peer_cards(
                 conn,
@@ -277,6 +286,34 @@ def main() -> None:
                 relay_url=relay_url,
             )
             output = {"operation": "message", "profile": args.profile, **result}
+        elif args.operation == "advance":
+            from kin.tui.local_state import advance_session_turn_action
+
+            ok, result, error = advance_session_turn_action(
+                Path.home() / ".kin" / "profiles" / args.profile,
+                args.profile,
+                session_id=args.session,
+            )
+            if not ok:
+                raise RuntimeError(error.what_happened if error else "Agent turn failed.")
+            output = {"operation": "advance", "profile": args.profile, **(result or {})}
+        elif args.operation in {"runtime-status", "runtime-stop"}:
+            from kin.runtime.manager import RuntimeManager
+
+            manager = RuntimeManager(
+                args.profile,
+                Path.home() / ".kin" / "profiles" / args.profile,
+                runtime_executable=Path(sys.executable),
+                app_data=Path(os.environ["APPDATA"]),
+            )
+            state = manager.stop() if args.operation == "runtime-stop" else manager.status()
+            output = {
+                "operation": args.operation, "profile": args.profile,
+                "running": state.running, "pid": state.pid,
+                "relay_connected": state.relay_connected,
+                "pending_outbound_count": state.pending_outbound_count,
+                "public_direct_endpoint_present": state.public_direct_endpoint_present,
+            }
         elif args.operation == "relay-inbox":
             target_relay = args.relay_url or relay_url
             if not target_relay:

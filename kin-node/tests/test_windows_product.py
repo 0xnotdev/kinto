@@ -6,7 +6,11 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
-from kin.windows.product import install_product, uninstall_product
+from kin.windows.product import (
+    _replace_executable_after_runtime_exit,
+    install_product,
+    uninstall_product,
+)
 
 
 class _RuntimeStub:
@@ -103,6 +107,30 @@ def test_upgrade_stops_running_runtime_rebinds_autostart_and_restarts(tmp_path: 
     assert str(upgraded.executable) in startup.read_text(encoding="utf-8")
 
 
+def test_live_upgrade_waits_for_transient_windows_image_lock(tmp_path: Path, monkeypatch) -> None:
+    temporary = tmp_path / "KIN.exe.new"
+    target = tmp_path / "KIN.exe"
+    temporary.write_bytes(b"new")
+    target.write_bytes(b"old")
+    real_replace = __import__("os").replace
+    attempts = 0
+
+    def sharing_violation_then_replace(source, destination):
+        nonlocal attempts
+        attempts += 1
+        if attempts < 3:
+            raise PermissionError(5, "simulated Windows sharing violation", str(destination))
+        return real_replace(source, destination)
+
+    monkeypatch.setattr("kin.windows.product.os.replace", sharing_violation_then_replace)
+
+    _replace_executable_after_runtime_exit(temporary, target, wait_seconds=1.0)
+
+    assert attempts == 3
+    assert target.read_bytes() == b"new"
+    assert not temporary.exists()
+
+
 def test_explicit_destructive_uninstall_removes_profiles(tmp_path: Path) -> None:
     profiles = tmp_path / ".kin"
     profiles.mkdir()
@@ -117,5 +145,7 @@ def test_product_build_requires_real_https_relay_and_pinned_builder() -> None:
     script = (Path(__file__).parents[2] / "scripts" / "build_windows_product.ps1").read_text(encoding="utf-8")
     assert "[Parameter(Mandatory = $true)][string]$DefaultRelayUrl" in script
     assert "pyinstaller==6.16.0" in script
+    assert '--add-data "$temporaryDefaults;kin"' in script
+    assert "WriteAllText($defaultsPath" not in script
     assert "verify-tag" in script
     assert "example.invalid" in script

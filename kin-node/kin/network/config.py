@@ -52,6 +52,12 @@ def _packaged_defaults() -> dict[str, object]:
     return data if isinstance(data, dict) else {"default_relay_url": "", "product_build": False}
 
 
+def is_candidate_product_build() -> bool:
+    """Return whether immutable packaged defaults identify a candidate artifact."""
+    defaults = _packaged_defaults()
+    return bool(defaults.get("product_build", False) and defaults.get("candidate_build", False))
+
+
 def _normalize_relay_url(value: str, *, release: bool, allow_candidate_host: bool = False) -> str:
     normalized = value.strip().rstrip("/")
     parsed = urlparse(normalized)
