@@ -11,6 +11,7 @@ import httpx
 
 from kin.cli import open_profile_db
 from kin.network.config import resolve_network_config
+from kin.network.directory import register_directory_identity
 from kin.storage.db import get_setting
 from kin.identity.storage import get_or_create_vault_key, load_private_key, load_x25519_private_key
 from kin.node.routes import router
@@ -56,16 +57,15 @@ def _synchronize_once(app: FastAPI) -> dict[str, object]:
         with httpx.Client(timeout=10.0) as transport_client:
             from cryptography.hazmat.primitives.asymmetric import x25519
 
-            directory_response = transport_client.post(
-                f"{relay_url}/directory/register",
-                json={
-                    "username": username,
-                    "public_key": owner_key.public_key().public_bytes_raw().hex(),
-                    "x25519_public_key": x25519.X25519PrivateKey.from_private_bytes(owner_x25519).public_key().public_bytes_raw().hex(),
-                    "endpoint": get_setting(conn, "public_endpoint") or "",
-                },
+            register_directory_identity(
+                relay_url,
+                username=username,
+                public_key=owner_key.public_key().public_bytes_raw().hex(),
+                x25519_public_key=x25519.X25519PrivateKey.from_private_bytes(owner_x25519).public_key().public_bytes_raw().hex(),
+                endpoint=get_setting(conn, "public_endpoint") or "",
+                signing_private_key=owner_key,
+                client=transport_client,
             )
-            directory_response.raise_for_status()
             retry_outbound_queue(
                 conn,
                 vault_key,

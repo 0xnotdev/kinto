@@ -34,7 +34,14 @@ def main() -> None:
     from kin.tui.first_flight import FirstFlightController
 
     profile_dir = Path.home() / ".kin" / "profiles" / args.profile
-    controller = FirstFlightController(args.profile, profile_dir)
+    # This process is already guarded by KIN_UNSAFE_TEST_KEYRING=1 above; the
+    # injectable validator prevents CI from requiring a real multi-gigabyte
+    # Ollama model while production First Flight always uses the real probe.
+    controller = FirstFlightController(
+        args.profile,
+        profile_dir,
+        provider_validator=lambda preset, secret, model: None,
+    )
     if args.operation == "bootstrap":
         availability = controller.check_username_available(args.username)
         if availability:

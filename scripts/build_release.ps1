@@ -10,6 +10,9 @@ $releaseRoot = Join-Path $repoRoot 'release'
 $nodeRoot = Join-Path $repoRoot 'kin-node'
 $relayRoot = Join-Path $repoRoot 'kin-relay'
 
+python (Join-Path $PSScriptRoot 'release_manifest.py') prepare $releaseRoot $Version
+if ($LASTEXITCODE -ne 0) { throw 'Release directory preparation failed.' }
+
 if ((git -C $repoRoot status --porcelain)) { throw 'Release builds require a clean checkout.' }
 $tag = $null
 try {
@@ -34,10 +37,7 @@ python -m build --outdir $releaseRoot $nodeRoot
 python -m build --outdir $releaseRoot $relayRoot
 if ($LASTEXITCODE -ne 0) { throw 'Package build failed.' }
 
-$artifacts = Get-ChildItem -LiteralPath $releaseRoot -File | Where-Object { $_.Name -ne 'SHA256SUMS' } | Sort-Object Name
-$lines = foreach ($artifact in $artifacts) {
-    $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $artifact.FullName).Hash.ToLowerInvariant()
-    "$hash  $($artifact.Name)"
-}
-[System.IO.File]::WriteAllLines((Join-Path $releaseRoot 'SHA256SUMS'), $lines, [System.Text.UTF8Encoding]::new($false))
+# Validate the exact artifact set and write deterministic SHA256SUMS.
+python (Join-Path $PSScriptRoot 'release_manifest.py') write $releaseRoot $Version
+if ($LASTEXITCODE -ne 0) { throw 'Exact release artifact manifest validation failed.' }
 Write-Host 'Release artifacts built from a clean, signed tag. Upload every file in release/ to the matching GitHub release.'

@@ -118,8 +118,27 @@ class LLMAgentBackend(BaseAgentBackend):
         )
 
     def _check_fake_llm_response(self) -> AgentBackendResponse | None:
+        from kin.testing.fake_llm import get_guarded_fake_llm_payload
+
+        guarded = get_guarded_fake_llm_payload()
+        if guarded is not None:
+            return AgentBackendResponse(
+                reply=guarded["reply"], message_type=guarded["message_type"]
+            )
         fake_env = os.environ.get("KIN_FAKE_LLM_RESPONSE")
         if fake_env:
+            explicit_guard = os.environ.get("KIN_UNSAFE_TEST_LLM") == "1"
+            test_context = bool(os.environ.get("PYTEST_CURRENT_TEST")) or os.environ.get("KIN_PRODUCT_E2E") == "1"
+            frozen = bool(getattr(__import__("sys"), "frozen", False))
+            candidate = False
+            if frozen:
+                from kin.network.config import is_candidate_product_build
+
+                candidate = is_candidate_product_build()
+            if not explicit_guard or not test_context or (frozen and not candidate):
+                raise RuntimeError(
+                    "KIN refused the test-only fake LLM outside an explicit candidate/test context."
+                )
             import sys
             sys.stderr.write(
                 "WARNING: KIN_FAKE_LLM_RESPONSE set — using fake LLM response. Test use only.\n"

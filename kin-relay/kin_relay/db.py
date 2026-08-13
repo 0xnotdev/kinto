@@ -36,5 +36,13 @@ def create_schema(conn: sqlite3.Connection) -> None:
             received_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             expires_at     TIMESTAMP NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS directory_registration_requests (
+            request_id TEXT PRIMARY KEY,
+            username   TEXT NOT NULL,
+            expires_at TIMESTAMP NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_directory_registration_expiry
+            ON directory_registration_requests(expires_at);
         """
     )

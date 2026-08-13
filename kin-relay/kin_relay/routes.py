@@ -5,8 +5,11 @@ from __future__ import annotations
 import sqlite3
 import json
 from datetime import datetime, timedelta, timezone
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric import ed25519
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
+import rfc8785
 
 from kin_relay.db import get_connection
 from kin_relay.models import (
@@ -19,6 +22,8 @@ from kin_relay.models import (
 )
 
 router = APIRouter()
+DIRECTORY_REQUEST_SCHEMA = "kin.directory-registration/1"
+DIRECTORY_REPLAY_WINDOW_MINUTES = 5
 
 
 def get_db(request: Request):
@@ -35,39 +40,65 @@ def get_db(request: Request):
 async def register_endpoint(
     body: RegisterRequest, conn: sqlite3.Connection = Depends(get_db)
 ) -> JSONResponse:
-    """Register or update a username's endpoint and public key.
+    """Register or update an immutable identity after signed ownership proof."""
+    if body.schema_name != DIRECTORY_REQUEST_SCHEMA or body.protocol_version != "1.1":
+        raise HTTPException(status_code=400, detail="Unsupported directory registration request.")
+    try:
+        timestamp = datetime.fromisoformat(body.timestamp)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid directory registration timestamp.") from exc
+    if timestamp.tzinfo is None:
+        raise HTTPException(status_code=400, detail="Directory registration timestamp must include a timezone.")
+    now = datetime.now(timezone.utc)
+    if abs((now - timestamp.astimezone(timezone.utc)).total_seconds()) > DIRECTORY_REPLAY_WINDOW_MINUTES * 60:
+        raise HTTPException(status_code=401, detail="Directory registration request is outside the allowed freshness window.")
 
-    Enforces that usernames are permanent and cannot be reassigned to a
-    different public key.
-    """
-    cursor = conn.cursor()
-    # Check if username is already registered
-    cursor.execute(
-        "SELECT public_key FROM directory_entries WHERE username = ?",
-        (body.username,),
-    )
-    row = cursor.fetchone()
+    signed_fields = body.model_dump(exclude={"signature"}, by_alias=True)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT public_key, x25519_public_key FROM directory_entries WHERE username = ?",
+            (body.username,),
+        ).fetchone()
+        verification_key = row[0] if row is not None else body.public_key
+        ed25519.Ed25519PublicKey.from_public_bytes(bytes.fromhex(verification_key)).verify(
+            bytes.fromhex(body.signature), rfc8785.dumps(signed_fields)
+        )
+        if row is not None and row[0] != body.public_key:
+            raise HTTPException(status_code=409, detail="Username is already registered to a different Ed25519 key.")
+        if row is not None and row[1] != body.x25519_public_key:
+            raise HTTPException(status_code=409, detail="Registered X25519 identity key cannot be changed in V1.1.")
 
-    if row is not None:
-        existing_pubkey = row[0]
-        if existing_pubkey != body.public_key:
-            raise HTTPException(
-                status_code=409,
-                detail="Username is already registered to a different key.",
+        expiry = (now + timedelta(minutes=DIRECTORY_REPLAY_WINDOW_MINUTES * 2)).isoformat()
+        conn.execute("DELETE FROM directory_registration_requests WHERE expires_at < ?", (now.isoformat(),))
+        try:
+            conn.execute(
+                "INSERT INTO directory_registration_requests (request_id, username, expires_at) VALUES (?, ?, ?)",
+                (body.request_id, body.username, expiry),
             )
-        # Idempotent update of endpoint and x25519_public_key for same public key
-        cursor.execute(
-            "UPDATE directory_entries SET endpoint = ?, x25519_public_key = ? WHERE username = ?",
-            (body.endpoint, body.x25519_public_key, body.username),
-        )
-    else:
-        # First-time registration
-        cursor.execute(
-            "INSERT INTO directory_entries (username, public_key, x25519_public_key, endpoint) VALUES (?, ?, ?, ?)",
-            (body.username, body.public_key, body.x25519_public_key, body.endpoint),
-        )
+        except sqlite3.IntegrityError as exc:
+            raise HTTPException(status_code=409, detail="Directory registration request was already used.") from exc
 
-    conn.commit()
+        if row is None:
+            conn.execute(
+                "INSERT INTO directory_entries (username, public_key, x25519_public_key, endpoint) VALUES (?, ?, ?, ?)",
+                (body.username, body.public_key, body.x25519_public_key, body.endpoint),
+            )
+        else:
+            conn.execute(
+                "UPDATE directory_entries SET endpoint = ? WHERE username = ?",
+                (body.endpoint, body.username),
+            )
+        conn.commit()
+    except InvalidSignature as exc:
+        conn.rollback()
+        raise HTTPException(status_code=401, detail="Invalid directory registration signature.") from exc
+    except HTTPException:
+        conn.rollback()
+        raise
+    except (ValueError, TypeError) as exc:
+        conn.rollback()
+        raise HTTPException(status_code=400, detail="Malformed directory registration signature or body.") from exc
     return JSONResponse(status_code=200, content={"status": "registered"})
 
 

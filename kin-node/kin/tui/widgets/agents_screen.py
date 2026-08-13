@@ -26,6 +26,7 @@ from kin.tui.widgets.badge import BadgeWidget
 from kin.tui.widgets.empty_state import EmptyStateWidget
 from kin.tui.widgets.lifecycle import LifecycleWidgetMixin, WidgetLifecycleState
 from kin.tui.widgets.search_field import SearchFieldWidget
+from kin.onboarding.providers import DEFAULT_MODEL_SELECTION, DEFAULT_PROVIDER_SELECTION
 
 
 class AgentsScreenWidget(LifecycleWidgetMixin, Static):
@@ -106,8 +107,8 @@ class AgentsScreenWidget(LifecycleWidgetMixin, Static):
                 self.refresh()
 
         self.app.push_screen(FirstFlightFieldsModal("Connect your AI", [
-            ("provider", "Provider", False, "openrouter"),
-            ("model", "Model", False, "openrouter/openai/gpt-4o-mini"),
+            ("provider", "Provider", False, DEFAULT_PROVIDER_SELECTION),
+            ("model", "Model (use default for provider preset)", False, DEFAULT_MODEL_SELECTION),
             ("api_key", "API key", True, ""),
             ("name", "Agent name", False, "My Agent"),
             ("description", "Description / role", False, "General collaboration"),

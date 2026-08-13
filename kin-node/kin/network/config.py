@@ -36,6 +36,7 @@ class NetworkConfig:
     explicit_public_endpoint: str | None
     direct_transport_enabled: bool
     product_build: bool
+    candidate_build: bool
 
     @property
     def relay_enabled(self) -> bool:
@@ -51,7 +52,13 @@ def _packaged_defaults() -> dict[str, object]:
     return data if isinstance(data, dict) else {"default_relay_url": "", "product_build": False}
 
 
-def _normalize_relay_url(value: str, *, release: bool) -> str:
+def is_candidate_product_build() -> bool:
+    """Return whether immutable packaged defaults identify a candidate artifact."""
+    defaults = _packaged_defaults()
+    return bool(defaults.get("product_build", False) and defaults.get("candidate_build", False))
+
+
+def _normalize_relay_url(value: str, *, release: bool, allow_candidate_host: bool = False) -> str:
     normalized = value.strip().rstrip("/")
     parsed = urlparse(normalized)
     if parsed.scheme not in ({"https"} if release else {"http", "https"}) or not parsed.hostname:
@@ -62,7 +69,11 @@ def _normalize_relay_url(value: str, *, release: bool) -> str:
         loopback = ip_address(host).is_loopback
     except ValueError:
         loopback = host == "localhost"
-    if release and (loopback or host in _PLACEHOLDER_HOSTS or host.endswith(".example.invalid")):
+    reserved = (
+        host in _PLACEHOLDER_HOSTS
+        or host.endswith((".example.invalid", ".invalid", ".test", ".localhost"))
+    )
+    if release and (loopback or (reserved and not allow_candidate_host)):
         raise NetworkConfigurationError("Product relay must be a real non-loopback HTTPS endpoint.")
     if parsed.username or parsed.password or parsed.query or parsed.fragment:
         raise NetworkConfigurationError("Relay URL must not contain credentials, query parameters, or fragments.")
@@ -112,6 +123,7 @@ def resolve_network_config(
     env = os.environ if environ is None else environ
     defaults = _packaged_defaults()
     is_product = bool(defaults.get("product_build", False)) if product_build is None else product_build
+    is_candidate = bool(defaults.get("candidate_build", False)) if is_product else False
 
     candidates = (
         ("explicit", explicit_relay_url),
@@ -123,7 +135,11 @@ def resolve_network_config(
     relay_source = "offline"
     for source, candidate in candidates:
         if candidate and candidate.strip():
-            relay_url = _normalize_relay_url(candidate, release=is_product and source == "product_default")
+            relay_url = _normalize_relay_url(
+                candidate,
+                release=is_product,
+                allow_candidate_host=is_candidate and source == "product_default",
+            )
             relay_source = source
             break
     if relay_url is None and not is_product:
@@ -139,4 +155,4 @@ def resolve_network_config(
     )
     if mode is ConnectivityMode.OFFLINE:
         direct = False
-    return NetworkConfig(relay_url, relay_source, mode, endpoint, direct, is_product)
+    return NetworkConfig(relay_url, relay_source, mode, endpoint, direct, is_product, is_candidate)

@@ -14,27 +14,27 @@ from kin.network.config import (
 def test_network_precedence_is_explicit_env_profile_product(monkeypatch):
     monkeypatch.setattr(
         "kin.network.config._packaged_defaults",
-        lambda: {"default_relay_url": "https://product.test", "product_build": True},
+        lambda: {"default_relay_url": "https://product.example.com", "product_build": True},
     )
     config = resolve_network_config(
-        explicit_relay_url="https://explicit.test/",
-        profile_relay_override="https://profile.test",
-        environ={"KIN_RELAY_URL": "https://environment.test"},
+        explicit_relay_url="https://explicit.example.com/",
+        profile_relay_override="https://profile.example.com",
+        environ={"KIN_RELAY_URL": "https://environment.example.com"},
     )
-    assert config.relay_url == "https://explicit.test"
+    assert config.relay_url == "https://explicit.example.com"
     assert config.relay_source == "explicit"
 
     config = resolve_network_config(
-        profile_relay_override="https://profile.test",
-        environ={"KIN_RELAY_URL": "https://environment.test"},
+        profile_relay_override="https://profile.example.com",
+        environ={"KIN_RELAY_URL": "https://environment.example.com"},
     )
-    assert (config.relay_url, config.relay_source) == ("https://environment.test", "environment")
+    assert (config.relay_url, config.relay_source) == ("https://environment.example.com", "environment")
 
-    config = resolve_network_config(profile_relay_override="https://profile.test", environ={})
-    assert (config.relay_url, config.relay_source) == ("https://profile.test", "profile")
+    config = resolve_network_config(profile_relay_override="https://profile.example.com", environ={})
+    assert (config.relay_url, config.relay_source) == ("https://profile.example.com", "profile")
 
     config = resolve_network_config(environ={})
-    assert (config.relay_url, config.relay_source) == ("https://product.test", "product_default")
+    assert (config.relay_url, config.relay_source) == ("https://product.example.com", "product_default")
 
 
 def test_development_fallback_is_local_but_product_build_requires_real_https(monkeypatch):
@@ -49,6 +49,51 @@ def test_packaged_product_default_must_be_real_https(monkeypatch, url):
     monkeypatch.setattr("kin.network.config._packaged_defaults", lambda: {"default_relay_url": url, "product_build": True})
     with pytest.raises(NetworkConfigurationError):
         resolve_network_config(environ={})
+
+
+@pytest.mark.parametrize(
+    ("source", "value"),
+    [
+        ("environment", "http://relay.example.com"),
+        ("environment", "http://127.0.0.1:8000"),
+        ("profile", "http://relay.example.com"),
+        ("explicit", "https://localhost:8443"),
+        ("explicit", "https://user:pass@relay.example.com"),
+        ("profile", "https://relay.example.com/path?token=secret"),
+    ],
+)
+def test_every_product_relay_source_enforces_production_constraints(monkeypatch, source, value):
+    monkeypatch.setattr(
+        "kin.network.config._packaged_defaults",
+        lambda: {"default_relay_url": "https://relay.real.example.com", "product_build": True, "candidate_build": False},
+    )
+    kwargs = {"environ": {}}
+    if source == "environment":
+        kwargs["environ"] = {"KIN_RELAY_URL": value}
+    elif source == "profile":
+        kwargs["profile_relay_override"] = value
+    else:
+        kwargs["explicit_relay_url"] = value
+    with pytest.raises(NetworkConfigurationError):
+        resolve_network_config(**kwargs)
+
+
+def test_product_allows_alternate_real_https_but_candidate_test_host_only_as_packaged_default(monkeypatch):
+    monkeypatch.setattr(
+        "kin.network.config._packaged_defaults",
+        lambda: {"default_relay_url": "https://relay.real.example.com", "product_build": True, "candidate_build": False},
+    )
+    assert resolve_network_config(
+        explicit_relay_url="https://alternate.real.example.com", environ={}
+    ).relay_url == "https://alternate.real.example.com"
+
+    monkeypatch.setattr(
+        "kin.network.config._packaged_defaults",
+        lambda: {"default_relay_url": "https://relay.candidate.test", "product_build": True, "candidate_build": True},
+    )
+    assert resolve_network_config(environ={}).relay_url == "https://relay.candidate.test"
+    with pytest.raises(NetworkConfigurationError):
+        resolve_network_config(environ={"KIN_RELAY_URL": "https://override.test"})
 
 
 def test_loopback_is_never_a_public_endpoint():

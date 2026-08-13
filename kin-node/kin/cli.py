@@ -26,6 +26,7 @@ from kin.identity.keys import derive_key_pair, derive_x25519_key_pair
 from kin.identity.fingerprint import compute_fingerprint
 from kin.storage.db import get_connection, create_schema, get_setting, set_setting
 from kin.network.config import normalize_public_endpoint, resolve_network_config
+from kin.network.directory import register_directory_identity
 from kin.version import KIN_VERSION, V11_PROTOCOL_VERSION
 
 DEFAULT_RELAY_URL = "http://localhost:8000"  # compatibility export; resolver is authoritative
@@ -159,12 +160,14 @@ def register_identity_endpoint(conn, profile_name: str, endpoint: str) -> None:
     from cryptography.hazmat.primitives.asymmetric import x25519
 
     x_public = x25519.X25519PrivateKey.from_private_bytes(x_private).public_key().public_bytes_raw().hex()
-    response = httpx.post(
-        f"{get_relay_url(conn)}/directory/register",
-        json={"username": username, "public_key": public_key, "x25519_public_key": x_public, "endpoint": publishable},
-        timeout=15,
+    register_directory_identity(
+        get_relay_url(conn),
+        username=username,
+        public_key=public_key,
+        x25519_public_key=x_public,
+        endpoint=publishable,
+        signing_private_key=load_private_key(profile_name),
     )
-    response.raise_for_status()
     set_setting(conn, "public_endpoint", publishable)
 
 
@@ -495,20 +498,17 @@ def pair(
             raise typer.Exit(code=1)
 
         # Call register endpoint on the relay before committing to the DB
-        register_url = f"{relay_url}/directory/register"
-        payload = {
-            "username": username,
-            "public_key": public_key.hex(),
-            "x25519_public_key": x25519_pub.hex(),
-            "endpoint": normalize_public_endpoint(os.environ.get("KIN_PUBLIC_ENDPOINT")) or "",
-        }
+        endpoint = normalize_public_endpoint(os.environ.get("KIN_PUBLIC_ENDPOINT")) or ""
 
         try:
-            r = httpx.post(register_url, json=payload)
-            if r.status_code == 409:
-                typer.echo(f"Error: Username '{username}' is already registered to a different key.", err=True)
-                raise typer.Exit(code=1)
-            r.raise_for_status()
+            register_directory_identity(
+                relay_url,
+                username=username,
+                public_key=public_key.hex(),
+                x25519_public_key=x25519_pub.hex(),
+                endpoint=endpoint,
+                signing_private_key=private_key,
+            )
         except httpx.HTTPError as e:
             typer.echo(f"Error registering with relay directory: {e}", err=True)
             raise typer.Exit(code=1)
@@ -519,7 +519,7 @@ def pair(
             (username, public_key.hex(), f"kin-{profile_name}-private-key", PROTOCOL_VERSION),
         )
         conn.commit()
-        set_setting(conn, "public_endpoint", payload["endpoint"])
+        set_setting(conn, "public_endpoint", endpoint)
     finally:
         conn.close()
 
@@ -579,17 +579,14 @@ def initialize(
             if lookup.status_code != 404:
                 lookup.raise_for_status()
             endpoint = normalize_public_endpoint(os.environ.get("KIN_PUBLIC_ENDPOINT")) or ""
-            registration = httpx.post(
-                f"{get_relay_url(conn)}/directory/register",
-                json={
-                    "username": username,
-                    "public_key": public_key.hex(),
-                    "x25519_public_key": x_public.hex(),
-                    "endpoint": endpoint,
-                },
-                timeout=15,
+            register_directory_identity(
+                get_relay_url(conn),
+                username=username,
+                public_key=public_key.hex(),
+                x25519_public_key=x_public.hex(),
+                endpoint=endpoint,
+                signing_private_key=private_key,
             )
-            registration.raise_for_status()
         except typer.BadParameter:
             raise
         except httpx.HTTPError as exc:

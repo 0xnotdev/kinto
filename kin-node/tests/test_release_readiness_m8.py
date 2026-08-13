@@ -70,7 +70,7 @@ def test_release_build_requires_clean_signed_tag_and_writes_sha256_manifest():
     assert "verify-tag" in script
     assert '$tag = $null' in script
     assert '$tagVerified = $false' in script
-    assert "Get-FileHash -Algorithm SHA256" in script
+    assert "release_manifest.py') write" in script
     assert "SHA256SUMS" in script
 
 
@@ -98,3 +98,8 @@ def test_release_document_set_and_ci_gate_matrix_exist():
     assert "actions/setup-python@v6" in workflow
     assert "actions/checkout@v4" not in workflow
     assert "actions/setup-python@v5" not in workflow
+    for gate in (
+        "--windows-credential-smoke", "frozen_product_e2e.py",
+        "Frozen EXE HTTPS relay-only E2E", "live-runtime upgrade",
+    ):
+        assert gate in workflow

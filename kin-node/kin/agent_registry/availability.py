@@ -6,7 +6,12 @@ from pathlib import Path
 import keyring
 
 from kin.schemas import AgentAvailability, AgentCard, EmbeddedAdapterConfig, WebhookAdapterConfig, LocalCommandAdapterConfig
-from kin.identity.storage import SecretNotFoundError, get_agent_credential_service, load_llm_api_key
+from kin.identity.storage import (
+    SecretNotFoundError,
+    get_agent_credential_service,
+    load_llm_api_key,
+    load_provider_readiness,
+)
 
 AVAILABILITY_EXPLANATIONS: dict[AgentAvailability, str] = {
     AgentAvailability.READY: "Ready to accept work.",
@@ -49,6 +54,10 @@ def compute_availability(
                     return AgentAvailability.NEEDS_KEY
             except SecretNotFoundError:
                 return AgentAvailability.NEEDS_KEY
+            if load_provider_readiness(profile, card.adapter.provider) is None:
+                return AgentAvailability.OFFLINE
+        elif card.adapter.provider.lower() == "ollama" and load_provider_readiness(profile, "ollama") is None:
+            return AgentAvailability.OFFLINE
     elif isinstance(card.adapter, WebhookAdapterConfig):
         service_name = get_agent_credential_service(profile, card.id, "webhook_secret")
         secret = keyring.get_password(service_name, "webhook_secret")

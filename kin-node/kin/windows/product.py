@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -23,6 +24,8 @@ class ProductInstall:
 
 
 class _RuntimeLifecycle(Protocol):
+    def status(self): ...
+    def start(self): ...
     def stop(self, *, wait_seconds: float = 8.0): ...
     def disable_autostart(self) -> None: ...
 
@@ -32,6 +35,22 @@ def _atomic_write_text(path: Path, value: str) -> None:
     temporary = path.with_name(f"{path.name}.new")
     temporary.write_text(value, encoding="utf-8")
     os.replace(temporary, path)
+
+
+def _replace_executable_after_runtime_exit(
+    temporary: Path, target: Path, *, wait_seconds: float = 15.0
+) -> None:
+    """Atomically replace a Windows executable after its frozen parent releases the image."""
+    deadline = time.monotonic() + wait_seconds
+    while True:
+        try:
+            os.replace(temporary, target)
+            return
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                temporary.unlink(missing_ok=True)
+                raise
+            time.sleep(0.1)
 
 
 def product_root(local_app_data: Path | None = None) -> Path:
@@ -63,6 +82,8 @@ def install_product(
     *,
     local_app_data: Path | None = None,
     app_data: Path | None = None,
+    runtime: _RuntimeLifecycle | None = None,
+    profile: str = "default",
     test_mode: bool = False,
 ) -> ProductInstall:
     """Atomically install or upgrade KIN without touching profiles or global Python."""
@@ -71,10 +92,14 @@ def install_product(
     version_dir.mkdir(parents=True, exist_ok=True)
     target = version_dir / "KIN.exe"
     upgraded = (root / "install.json").exists()
+    lifecycle = runtime or RuntimeManager(profile)
+    was_running = bool(upgraded and (runtime is not None or not test_mode) and lifecycle.status().running)
+    if was_running:
+        lifecycle.stop()
     if source_executable.resolve() != target.resolve():
         temp = version_dir / "KIN.exe.new"
         shutil.copy2(source_executable, temp)
-        os.replace(temp, target)
+        _replace_executable_after_runtime_exit(temp, target)
 
     start_menu = (app_data or Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming"))) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "KIN"
     start_menu.mkdir(parents=True, exist_ok=True)
@@ -103,7 +128,10 @@ def install_product(
         ]
         for command in commands:
             subprocess.run(command, check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        RuntimeManager().enable_autostart()
+    installed_runtime = RuntimeManager(profile, runtime_executable=target, app_data=app_data)
+    installed_runtime.enable_autostart()
+    if was_running:
+        (lifecycle if runtime is not None else installed_runtime).start()
     return ProductInstall(target, shortcut, manifest, upgraded)
 
 
@@ -116,7 +144,7 @@ def uninstall_product(
     test_mode: bool = False,
 ) -> Path:
     """Remove application integration while preserving identity data by default."""
-    manager = runtime or RuntimeManager()
+    manager = runtime or RuntimeManager(app_data=app_data)
     manager.stop()
     try:
         manager.disable_autostart()

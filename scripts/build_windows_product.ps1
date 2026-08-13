@@ -10,8 +10,8 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $nodeRoot = Join-Path $repoRoot 'kin-node'
 $outputRoot = if ($OutputDirectory) { [IO.Path]::GetFullPath($OutputDirectory) } else { Join-Path $repoRoot 'release' }
-$defaultsPath = Join-Path $nodeRoot 'kin\product_defaults.json'
-$originalDefaults = [IO.File]::ReadAllText($defaultsPath)
+$temporaryDefaultsRoot = Join-Path ([IO.Path]::GetTempPath()) "KIN-product-defaults-$PID-$([Guid]::NewGuid().ToString('N'))"
+$temporaryDefaults = Join-Path $temporaryDefaultsRoot 'product_defaults.json'
 
 $uri = $null
 if (-not [Uri]::TryCreate($DefaultRelayUrl, [UriKind]::Absolute, [ref]$uri) -or $uri.Scheme -ne 'https') {
@@ -33,7 +33,12 @@ if (-not $Candidate) {
 }
 
 try {
-    [IO.File]::WriteAllText($defaultsPath, (@{default_relay_url=$DefaultRelayUrl.TrimEnd('/'); product_build=$true} | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
+    New-Item -ItemType Directory -Force -Path $temporaryDefaultsRoot | Out-Null
+    [IO.File]::WriteAllText($temporaryDefaults, (@{
+        default_relay_url=$DefaultRelayUrl.TrimEnd('/')
+        product_build=$true
+        candidate_build=[bool]$Candidate
+    } | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
     python -m pip install --disable-pip-version-check pyinstaller==6.16.0
     if ($LASTEXITCODE -ne 0) { throw 'Could not install the pinned product builder.' }
     New-Item -ItemType Directory -Force -Path $outputRoot | Out-Null
@@ -41,6 +46,7 @@ try {
     try {
         python -m PyInstaller --noconfirm --clean --onefile --name "KIN-Setup-$Version" `
             --collect-all keyring --collect-all textual --collect-all litellm `
+            --add-data "$temporaryDefaults;kin" `
             --hidden-import keyring.backends.Windows `
             --distpath $outputRoot --workpath (Join-Path $repoRoot '.product-build') `
             --specpath (Join-Path $repoRoot '.product-build') `
@@ -48,7 +54,8 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Windows product artifact build failed.' }
     } finally { Pop-Location }
 } finally {
-    [IO.File]::WriteAllText($defaultsPath, $originalDefaults, [Text.UTF8Encoding]::new($false))
+    Remove-Item -LiteralPath $temporaryDefaults -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $temporaryDefaultsRoot -Force -ErrorAction SilentlyContinue
 }
 
 $artifact = Join-Path $outputRoot "KIN-Setup-$Version.exe"

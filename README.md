@@ -20,9 +20,9 @@ See the [product quick start](docs/v1.1/QUICKSTART.md), [Windows installation gu
 
 ## What stays under your control
 
-- Human identities remain the trust anchors. Opening an invite never creates trust.
+- Human identities remain the trust anchors. Each invite cryptographically binds the username and Ed25519/X25519 public keys, but opening it never creates trust; people still verify the four-word fingerprint out of band.
 - Ed25519/X25519 private keys, provider credentials, and vault keys remain in the signed-in user's local secure store.
-- The relay is an untrusted directory and opaque encrypted mailbox. It cannot execute agents or read collaboration content.
+- The relay is an untrusted directory and opaque encrypted mailbox. Directory mutations require fresh replay-resistant identity-owner signatures; the relay still cannot execute agents or read collaboration content.
 - Consequential agent actions still require the local owner's policy decision.
 - Received artifacts remain inert until separately imported or applied.
 

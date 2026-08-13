@@ -1,94 +1,53 @@
-# KIN V1.1 Final Repository Readiness
+# KIN V1.1 security and product-correctness readiness
 
-Date: 2026-08-12
-Branch: `codex/v11-final-productization`
-Authority: Master Spec sections 3.2, 6-10, 15.11-15.12 and TUI System
-sections 14.10-14.11.
+Date: 2026-08-13
 
-## Repository outcome
+Starting audited `main`: `1285a68f368f6af379687b67fe2610c010f64a28`
 
-The V1.1 implementation and automated release-candidate assets are complete.
-The release decision remains **NO RELEASE** until signed publication, physical
-two-laptop acceptance, and product/security owner authority are complete. The
-repository is ready for those human gates; it is not yet a published signed
-release.
+Remediation branch: `codex/v11-security-correctness-remediation`
 
-## Final defects found and closed
+## Outcome
 
-The earlier release-readiness pass fixed version/package metadata, exact Windows
-dependency constraints, First Flight/TUI reachability, encrypted durable queues,
-the production synchronization loop, safe tag-in, all four adapter entry points,
-deterministic snapshots, installer checksum authority, protocol-version drift,
-and plaintext objective/approval writers.
+The post-productization automatable blockers are implemented and green in the final local validation. This document does not authorize a release and does not claim production readiness. Branch CI, merge, and a complete new `main` CI run must still establish the replacement freeze SHA before physical acceptance begins.
 
-This final productization pass additionally closed:
+## Closed implementation areas
 
-1. CI terminal-width assumptions, an incorrectly selected performance smoke
-   test, the relay's undeclared cryptography dependency, and stale Action setup
-   versions.
-2. Incoming sessions that appeared in Needs You but had no production
-   accept/decline/clarify action. CLI and TUI now share signed owner-response
-   paths.
-3. The normalized adapter orchestrator having no production caller. CLI and TUI
-   now run one explicitly bounded local agent turn through it.
-4. Webhook credential lookup silently skipping authentication, embedded BYOK
-   credentials not being loaded, SDK timeouts leaving owner code alive, and
-   local-command nonzero/malformed/unbounded output being treated as success.
-5. Adapter output scrubbing that omitted error, approval, artifact, and
-   credential-reference fields.
-6. Pause/cancel/resume, artifact offers, auto-accepts, and terminal retry paths
-   bypassing or losing the signed direct-to-relay-to-encrypted-local-queue
-   delivery pipeline.
-7. HTTP 200 responses without a valid transport acknowledgement being reported
-   as delivered, plus raw transport failures being retained as durable error
-   text.
-8. Initial CLI/TUI dispatch failing to pass the configured relay URL to the
-   V1.1 transport when direct delivery was unavailable.
-9. CI clean-wheel validation covering only the node distribution. It now imports
-   the node/TUI and relay production entry points from separate clean installs.
+1. Canonical `kin.identity-binding/1` signatures bind protocol version, username, Ed25519 key, and X25519 key. Unsigned, malformed, oversized, or modified invites are rejected without trust writes.
+2. Directory first registration and endpoint updates require canonical fresh Ed25519-owner signatures, durable replay rejection, immutable Ed25519/X25519 identity keys, and permanent username ownership.
+3. First Flight restore matches both derived public keys against the authenticated directory before commit; failed and partial operations preserve valid existing identity state. New identity setup completes only after authoritative signed registration.
+4. Windows autostart and every persistent integration target the installed executable. Per-profile runtime ownership uses an OS guard that closes the incomplete-PID-file race. Live upgrade stops the old runtime, safely replaces the executable, preserves profile state, and starts a single new owner.
+5. OpenRouter, OpenAI, and Ollama use their provider presets. Injected lightweight validation proves credentials/model or local endpoint/model before non-secret readiness metadata and an agent are committed.
+6. Card-sync uses durable TTL-bounded request/deduplication state, freshness/signature/sender/correlation checks, and one-time response consumption. Complete responses reconcile missing/disabled cards without deleting audit history or widening permissions.
+7. All active relay sources in a product build enforce HTTPS, non-loopback, non-placeholder, no credentials, no query, and no fragment. Development localhost remains source-build only.
+8. First Flight no longer calls a keypress a collaboration; it enters the existing Dispatch path and records collaboration only after a real persisted session, or explicitly records “collaborate later.” Network errors provide Retry/Cancel, the card-sync column is named accurately, and Settings exposes useful redacted product state and safe controls.
+9. Release preparation rejects unexpected stale files and writes a deterministic manifest over the exact six expected outputs.
+10. Candidate-only frozen automation and fake-model seams are explicitly guarded. Official frozen builds reject them.
 
-## Final automated evidence
+## Final local automated evidence
 
-- Python 3.11 Node/TUI: `1646 passed, 5 deselected`; all `101 snapshots passed`.
-- Python 3.12 Node/TUI: `1646 passed, 5 deselected`; all `101 snapshots passed`.
-- Real-process Windows smoke: `5 passed, 1646 deselected`.
-- Relay on Python 3.11 and Python 3.12: `12 passed` on each runtime.
-- Release-readiness and performance gate: `11 passed`.
-- Focused final transport/CLI regression matrix: `75 passed`.
-- Policy/state/transport/artifact/vault matrix: `162 passed`.
-- Production adapter/TUI/transport matrix: `146 passed`; all four real adapter
-  implementations traverse the actual orchestrator boundary.
-- Shipped modules compile successfully under the supported runtimes.
-- Node and relay wheel/sdist builds succeed; both wheels clean-install, report or
-  import version `1.1.0`, and the installed relay serves its OpenAPI endpoint.
-- Exact `release/requirements-windows.lock` audit:
-  `No known vulnerabilities found`.
+- Node/TUI normal suite: `1732 passed, 6 deselected`; the six deselected tests are the separately executed real-process smoke marker.
+- Real-process smoke: `6 passed, 1732 deselected`.
+- Unique node pytest tests: `1738`, all passed across the normal and smoke invocations.
+- TUI snapshots: `101 passed` within the node suite.
+- Relay suite: `15 passed`.
+- Total unique pytest tests across node and relay: `1753 passed`, `0 failed`; no required test is skipped.
+- All shipped `kin` and `scripts` modules compile.
+- Node and relay wheel/sdist builds succeed and their wheels import from separate clean virtual environments.
+- The exact Windows dependency lock audit reports no known vulnerabilities.
+- The self-contained candidate build and product lifecycle smoke pass.
+- The disposable Windows Credential Manager write/read/equality/delete/confirm-delete smoke passes without exposing the secret.
+- Frozen two-profile HTTPS E2E passes authenticated directory registration, signed pairing, automatic card sync, two real adapter/orchestrator/policy turns, dispatch/accept/final result, offline exactly-once restart, deterministic redacted exports, zero public endpoint, runtime health/clean stop, and live-runtime upgrade with state preservation.
 
-The single warning in test output is Starlette's upstream notice that its
-current `httpx`-backed `TestClient` compatibility layer will move to `httpx2`;
-it is not a runtime failure or an unhandled product path.
+## CI gate shape
 
-## Real / fixture boundary
+The workflow runs Node/TUI and relay on Python 3.11/3.12 across Windows, Ubuntu, and macOS; real-process smoke on Windows; clean wheel installs and package builds on Windows/Ubuntu; Windows dependency audit; and a Windows product job containing self-contained install/autostart/uninstall, actual credential backend, frozen HTTPS relay-only E2E, guarded real agent turns, exactly-once restart, and live-runtime upgrade. The normal suites contain the identity-binding, directory ownership, card-sync replay, relay adversarial, onboarding rollback, HTTPS downgrade, and runtime-lock regressions.
 
-- Smoke tests launch actual relay and node subprocesses on loopback ports. Alice
-  and Bob use separate homes, databases, keys, and worker processes.
-- Cryptographic tests use real Ed25519/X25519 operations, encrypted SQLite
-  payloads/artifacts, and separate profiles. HTTP is mocked only when isolating
-  the external edge.
-- Snapshot fixtures pin terminal capabilities and clocks; they do not replace
-  the real-process smoke boundary.
-- Clean-wheel tests use isolated virtual environments and no editable package
-  dependency.
+## Gates that remain external or human
 
-## External release gates still open
+1. Merge remediation and require the complete new `main` workflow to pass; record that exact SHA as the new code freeze.
+2. Deploy and validate the final production HTTPS relay configuration.
+3. Build a candidate at the freeze SHA and run the documented procedure on two genuinely independent Windows machines/accounts with real provider configuration and no developer conveniences.
+4. Obtain final product and security signoff.
+5. Only afterward create the trusted signed `v1.1.0` tag, build the exact artifact set, apply Authenticode if required, and publish the GitHub release.
 
-1. Review this branch and create/verify trusted signed tag `v1.1.0`.
-2. Run `scripts/build_release.ps1` from that exact clean signed tag and publish
-   both distributions plus `SHA256SUMS` to the matching immutable GitHub release.
-3. Run `docs/v1.1/TWO-LAPTOP-ACCEPTANCE.md` on two independent Windows laptops
-   and accounts, with no database/protocol edits and redacted evidence only.
-4. Record product and security owner approval in
-   `docs/v1.1/RELEASE-CHECKLIST.md`.
-
-The build script and documentation intentionally refuse to represent these
-human authorities as complete.
+Until those gates are complete, the decision remains **NO RELEASE**.

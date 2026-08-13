@@ -2,6 +2,18 @@
 
 > **Current checkpoint:** the historical implementation notes below are retained for context. The live V1 state is documented in `kin-node/README.md` and `system-design-v1.1.md`; older references to scaffolds, HTTP 501 routes, tool calls, or unimplemented CLI commands no longer describe the codebase.
 
+## 2026-08-13 security and product-correctness checkpoint
+
+The V1.1 remediation branch closes the post-productization automatable blockers. Identity invites now carry a canonical Ed25519 signature that binds username, protocol version, and both Ed25519/X25519 public keys. Relay directory registration and endpoint changes require fresh signed owner requests with replay protection; identity keys are immutable in V1.1. Product First Flight verifies both restored public keys before mutation and treats the signed server registration—not an advisory availability check—as authoritative.
+
+Provider defaults and readiness are provider-aware; a credential/model/endpoint check must succeed before an agent becomes ready. Card-sync controls have durable bounded replay/correlation state and authoritative removal reconciliation. Product relay overrides cannot downgrade official builds from non-loopback HTTPS. Windows autostart targets the installed executable, the per-profile runtime lock survives concurrent startup, and live-runtime upgrade preserves profile state while replacing the installed application safely.
+
+The Windows product CI path now builds the frozen candidate and operates two isolated installed profiles entirely through that artifact over an isolated HTTPS relay. It proves authenticated setup, signed invite confirmation, automatic card sync, real adapter/orchestrator/policy turns, offline exactly-once restart, deterministic redacted exports, Windows Credential Manager round-trip/deletion, runtime status/clean stop, and upgrade while the old runtime is live. Test fakes and frozen automation commands require explicit candidate/test guards and are rejected by official frozen builds.
+
+Release output is an explicit six-artifact set with deterministic hashes; unexpected stale artifacts fail the build. Do not create `v1.1.0` or publish a release from this checkpoint. After remediation is merged and the complete new `main` CI run is green, record the new freeze SHA, deploy/configure the real production HTTPS relay, run the mandatory two-independent-Windows-machine acceptance, obtain human product/security signoff, then perform trusted tag, signing, Authenticode, and publication steps.
+
+The material below is an implementation-history archive. In particular, its old unauthenticated directory descriptions, replay-protection limitation, test totals, and “next milestone” section are superseded by this checkpoint and `kin-node/v11_release_readiness_progress.md`.
+
 Welcome to **KIN**, a decentralized, peer-to-peer (P2P) network designed for personal AI agents. This document serves as the master source of truth, detailing the project vision, v1 architecture, design decisions, implementation history, and codebase state. It is structured to allow any developer or agent to resume the project immediately.
 
 ---

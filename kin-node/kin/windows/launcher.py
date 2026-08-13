@@ -15,6 +15,85 @@ from kin.windows.product import install_product, product_root, uninstall_product
 
 def main() -> int:
     args = sys.argv[1:]
+    if args and args[0] in {
+        "--product-e2e-install", "--product-e2e-setup", "--product-e2e-worker",
+        "--windows-credential-smoke",
+    }:
+        from kin.network.config import is_candidate_product_build
+
+        if (
+            not getattr(sys, "frozen", False)
+            or not is_candidate_product_build()
+            or os.environ.get("KIN_PRODUCT_E2E") != "1"
+        ):
+            raise RuntimeError("Candidate-only product test command refused outside the frozen E2E gate.")
+        if args[0] == "--windows-credential-smoke":
+            if os.name != "nt":
+                raise RuntimeError("Windows Credential Manager smoke requires Windows.")
+            import json
+            import secrets
+            from kin.identity.storage import (
+                SecretNotFoundError,
+                credential_backend_status,
+                delete_llm_api_key,
+                load_llm_api_key,
+                save_llm_api_key,
+            )
+
+            secure, backend = credential_backend_status()
+            if not secure or backend != "Windows Credential Manager":
+                raise RuntimeError("The product is not using Windows Credential Manager.")
+            profile = f"credential-smoke-{os.getpid()}"
+            value = secrets.token_urlsafe(32)
+            try:
+                save_llm_api_key(profile, "openai", value)
+                if not secrets.compare_digest(load_llm_api_key(profile, "openai"), value):
+                    raise RuntimeError("Credential round-trip equality failed.")
+            finally:
+                delete_llm_api_key(profile, "openai")
+            try:
+                load_llm_api_key(profile, "openai")
+                raise RuntimeError("Disposable credential remained after deletion.")
+            except SecretNotFoundError:
+                pass
+            print(json.dumps({"backend": backend, "deleted": True, "round_trip": True}, sort_keys=True))
+            return 0
+        if args[0] == "--product-e2e-install":
+            import argparse
+            import json
+            from kin.runtime.manager import RuntimeManager
+
+            parser = argparse.ArgumentParser()
+            parser.add_argument("--profile", required=True)
+            parsed = parser.parse_args(args[1:])
+            profile_dir = Path.home() / ".kin" / "profiles" / parsed.profile
+            app_data = Path(os.environ["APPDATA"])
+            target = product_root() / "app" / KIN_VERSION / "KIN.exe"
+            runtime = RuntimeManager(
+                parsed.profile, profile_dir, runtime_executable=target, app_data=app_data,
+            )
+            result = install_product(
+                Path(sys.executable), runtime=runtime, profile=parsed.profile,
+                app_data=app_data, test_mode=True,
+            )
+            state = runtime.status()
+            startup = runtime._startup_script()
+            print(json.dumps({
+                "autostart": str(startup), "executable": str(result.executable),
+                "runtime_pid": state.pid, "runtime_running": state.running,
+                "upgraded": result.upgraded,
+            }, sort_keys=True))
+            return 0
+        sys.argv = [sys.argv[0], *args[1:]]
+        if args[0] == "--product-e2e-setup":
+            from scripts.product_smoke_setup import main as setup_main
+
+            setup_main()
+        else:
+            from scripts.smoke_v11_worker import main as worker_main
+
+            worker_main()
+        return 0
     if args and args[0] == "--product-smoke":
         import json
         import keyring

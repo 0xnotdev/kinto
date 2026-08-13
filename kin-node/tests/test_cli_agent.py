@@ -11,6 +11,7 @@ from typer.testing import CliRunner
 from kin.cli import app
 from kin.schemas import AgentAvailability, AgentCard
 from kin.agent_registry.availability import AVAILABILITY_EXPLANATIONS
+from kin.identity.storage import save_provider_readiness
 from kin.identity.storage import get_agent_credential_service
 
 runner = CliRunner()
@@ -205,6 +206,7 @@ def test_all_availability_reasons_in_cli_output(cli_home: Path, tmp_path: Path):
     emb_file = tmp_path / "emb-ready-agent.yaml"
     emb_file.write_text(yaml.dump(emb_dict))
     runner.invoke(app, ["--profile", profile, "agent", "import", str(emb_file)])
+    save_provider_readiness(profile, "ollama", "ollama/llama3.1", "2026-08-13T00:00:00Z")
 
     r3 = runner.invoke(app, ["--profile", profile, "agent", "inspect", "emb-ready-agent", "--json"])
     data3 = parse_json_output(r3)

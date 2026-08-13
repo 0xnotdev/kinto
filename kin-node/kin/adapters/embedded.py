@@ -43,6 +43,20 @@ class EmbeddedAdapter:
         vault_key: bytes | None,
         timeout_seconds: float,
     ) -> AdapterResponse:
+        from kin.testing.fake_llm import get_guarded_fake_llm_payload
+
+        fake = get_guarded_fake_llm_payload()
+        if fake is not None:
+            try:
+                kind = MessageKind(fake["message_type"])
+            except ValueError as exc:
+                raise RuntimeError("KIN test-only fake LLM selected an invalid message type.") from exc
+            return AdapterResponse(
+                events=[AdapterActivityEvent(label="Completed guarded deterministic test inference")],
+                message=AdapterMessage(kind=kind, content=fake["reply"]),
+                terminal=kind == MessageKind.FINAL_RESULT,
+            )
+
         import litellm
         from kin.identity.storage import load_llm_api_key
 
