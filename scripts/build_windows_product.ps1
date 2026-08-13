@@ -10,7 +10,8 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $nodeRoot = Join-Path $repoRoot 'kin-node'
 $outputRoot = if ($OutputDirectory) { [IO.Path]::GetFullPath($OutputDirectory) } else { Join-Path $repoRoot 'release' }
-$temporaryDefaults = Join-Path ([IO.Path]::GetTempPath()) "KIN-product-defaults-$PID-$([Guid]::NewGuid().ToString('N')).json"
+$temporaryDefaultsRoot = Join-Path ([IO.Path]::GetTempPath()) "KIN-product-defaults-$PID-$([Guid]::NewGuid().ToString('N'))"
+$temporaryDefaults = Join-Path $temporaryDefaultsRoot 'product_defaults.json'
 
 $uri = $null
 if (-not [Uri]::TryCreate($DefaultRelayUrl, [UriKind]::Absolute, [ref]$uri) -or $uri.Scheme -ne 'https') {
@@ -32,6 +33,7 @@ if (-not $Candidate) {
 }
 
 try {
+    New-Item -ItemType Directory -Force -Path $temporaryDefaultsRoot | Out-Null
     [IO.File]::WriteAllText($temporaryDefaults, (@{
         default_relay_url=$DefaultRelayUrl.TrimEnd('/')
         product_build=$true
@@ -53,6 +55,7 @@ try {
     } finally { Pop-Location }
 } finally {
     Remove-Item -LiteralPath $temporaryDefaults -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $temporaryDefaultsRoot -Force -ErrorAction SilentlyContinue
 }
 
 $artifact = Join-Path $outputRoot "KIN-Setup-$Version.exe"

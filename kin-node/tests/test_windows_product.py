@@ -145,6 +145,7 @@ def test_product_build_requires_real_https_relay_and_pinned_builder() -> None:
     script = (Path(__file__).parents[2] / "scripts" / "build_windows_product.ps1").read_text(encoding="utf-8")
     assert "[Parameter(Mandatory = $true)][string]$DefaultRelayUrl" in script
     assert "pyinstaller==6.16.0" in script
+    assert "$temporaryDefaults = Join-Path $temporaryDefaultsRoot 'product_defaults.json'" in script
     assert '--add-data "$temporaryDefaults;kin"' in script
     assert "WriteAllText($defaultsPath" not in script
     assert "verify-tag" in script
