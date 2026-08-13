@@ -667,6 +667,15 @@ class TwoNodeSmokeHarness:
 
     def run_v11_phase_b(self) -> dict[str, Any]:
         """Exercise Phase B relay, restart, expiry, and artifact persistence gates."""
+        # Automatic encrypted card-sync controls share this mailbox. Drain their
+        # startup exchange so the following count proves the session envelope.
+        for _ in range(4):
+            self.run_worker("bob", "poll-relay")
+            self.run_worker("alice", "poll-relay")
+            if self.run_worker("bob", "relay-inbox").get("message_count") == 0:
+                break
+        else:
+            raise RuntimeError("Startup card synchronization did not quiesce before Phase B")
         # 1. Bob is offline at dispatch; the real relay retains exactly one envelope.
         self.stop_node("bob", crash=True)
         relay_dispatch = self.run_worker(
