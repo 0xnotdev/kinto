@@ -10,6 +10,7 @@ import re
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -84,6 +85,7 @@ class TwoNodeSmokeHarness:
         self.started = False
         self.enable_v11 = enable_v11
         self.node_processes: dict[str, subprocess.Popen[bytes]] = {}
+        self.runtime_processes: dict[str, subprocess.Popen[bytes]] = {}
 
     @property
     def alice_profile_dir(self) -> Path:
@@ -141,6 +143,176 @@ class TwoNodeSmokeHarness:
         self.started = True
         return self
 
+    def _run_product_setup(self, profile: str, operation: str, *arguments: str) -> dict[str, Any]:
+        environment = self.alice_env if profile == "alice" else self.bob_env
+        result = subprocess.run(
+            [sys.executable, str(self.repo_root / "scripts" / "product_smoke_setup.py"),
+             "--profile", profile, operation, *arguments],
+            env=environment, cwd=self.repo_root, capture_output=True, text=True, timeout=60,
+        )
+        if result.returncode != 0:
+            raise RuntimeError(
+                f"{profile} product setup '{operation}' failed.\nSTDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
+            )
+        lines = [line for line in result.stdout.splitlines() if line.strip()]
+        if not lines:
+            raise RuntimeError(f"{profile} product setup '{operation}' emitted no evidence")
+        return json.loads(lines[-1])
+
+    def _start_runtime(self, profile: str) -> None:
+        environment = self.alice_env if profile == "alice" else self.bob_env
+        profile_dir = self.alice_profile_dir if profile == "alice" else self.bob_profile_dir
+        process = subprocess.Popen(
+            [sys.executable, "-m", "kin.runtime", "run", "--profile", profile,
+             "--profile-dir", str(profile_dir)],
+            env=environment, cwd=self.repo_root, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        self.processes.append((f"{profile}-runtime", process))
+        self.runtime_processes[profile] = process
+        status_path = profile_dir / "runtime" / "status.json"
+        for _ in range(80):
+            if process.poll() is not None:
+                stdout, stderr = process.communicate()
+                raise RuntimeError(
+                    f"{profile} runtime exited early.\nSTDOUT:\n{stdout.decode(errors='replace')}\n"
+                    f"STDERR:\n{stderr.decode(errors='replace')}"
+                )
+            try:
+                status = json.loads(status_path.read_text(encoding="utf-8"))
+                if status.get("running") and status.get("relay_connected"):
+                    return
+            except (OSError, json.JSONDecodeError):
+                pass
+            time.sleep(0.25)
+        raise RuntimeError(f"{profile} runtime did not connect to the relay")
+
+    def stop_runtime(self, profile: str) -> int:
+        process = self.runtime_processes[profile]
+        if process.poll() is None:
+            process.terminate()
+            process.wait(timeout=10)
+        return int(process.returncode or 0)
+
+    def restart_runtime(self, profile: str) -> None:
+        self._start_runtime(profile)
+
+    def _wait_worker(self, profile: str, operation: str, predicate, *arguments: str) -> dict[str, Any]:
+        last: dict[str, Any] = {}
+        for _ in range(60):
+            last = self.run_worker(profile, operation, *arguments)
+            if predicate(last):
+                return last
+            time.sleep(0.5)
+        raise RuntimeError(f"Timed out waiting for {profile} {operation}: {last}")
+
+    def start_product(self) -> dict[str, Any]:
+        """Start two fresh product profiles with no node server or public endpoint."""
+        self._start_relay()
+        alice = self._run_product_setup(
+            "alice", "bootstrap", "--username", "alice", "--agent-name", "Alice Agent"
+        )
+        bob = self._run_product_setup(
+            "bob", "bootstrap", "--username", "bob", "--agent-name", "Bob Agent"
+        )
+        if not all((alice["identity_ready"], alice["agent_ready"], bob["identity_ready"], bob["agent_ready"])):
+            raise RuntimeError("Friendly product setup did not create durable identities and agents")
+        self._start_runtime("alice")
+        self._start_runtime("bob")
+
+        alice_preview = self._run_product_setup("alice", "pair", "--invite", bob["invite"])
+        bob_preview = self._run_product_setup("bob", "pair", "--invite", alice["invite"])
+        if alice_preview["trust_before"] or alice_preview["trust_after"] or bob_preview["trust_after"]:
+            raise RuntimeError("Opening an invite created trust before fingerprint confirmation")
+        alice_pair = self._run_product_setup("alice", "pair", "--invite", bob["invite"], "--confirm")
+        bob_pair = self._run_product_setup("bob", "pair", "--invite", alice["invite"], "--confirm")
+        if alice_pair["trust_after"] != 1 or bob_pair["trust_after"] != 1:
+            raise RuntimeError("Explicit fingerprint confirmation did not persist trust")
+
+        alice_cards = self._wait_worker(
+            "alice", "inspect-cards", lambda item: ["bob", "bob-agent", "fresh"] in item["cards"]
+        )
+        bob_cards = self._wait_worker(
+            "bob", "inspect-cards", lambda item: ["alice", "alice-agent", "fresh"] in item["cards"]
+        )
+        self.started = True
+        return {
+            "alice": alice, "bob": bob, "alice_pair": alice_pair, "bob_pair": bob_pair,
+            "alice_cards": alice_cards, "bob_cards": bob_cards,
+        }
+
+    def run_product_lifecycle(self) -> dict[str, Any]:
+        setup = self.start_product()
+        dispatch = self.run_worker(
+            "alice", "dispatch", "--peer", "bob", "--sender-agent", "alice-agent",
+            "--receiver-agent", "bob-agent", "--goal", "Complete a relay-only product collaboration",
+        )
+        if dispatch.get("status") != "queued":
+            raise RuntimeError(f"Relay-only dispatch was not queued through the encrypted mailbox: {dispatch}")
+        session_id = str(dispatch["session_id"])
+        bob_received = self._wait_worker(
+            "bob", "inspect", lambda item: item.get("found") and item.get("event_count") == 1,
+            "--session", session_id,
+        )
+        self.run_worker(
+            "bob", "respond", "--session", session_id, "--decision", "accept",
+            "--agent", "bob-agent", "--text", "Accepted by Bob",
+        )
+        self._wait_worker("alice", "inspect", lambda item: item.get("event_count", 0) >= 2, "--session", session_id)
+        self.run_worker(
+            "alice", "message", "--session", session_id, "--kind", "question",
+            "--actor-agent", "alice-agent", "--text", "What did the product runtime receive?",
+        )
+        self._wait_worker("bob", "inspect", lambda item: item.get("event_count", 0) >= 3, "--session", session_id)
+        self.run_worker(
+            "bob", "message", "--session", session_id, "--kind", "answer",
+            "--actor-agent", "bob-agent", "--text", "A signed and encrypted collaboration request.",
+        )
+        self._wait_worker("alice", "inspect", lambda item: item.get("event_count", 0) >= 4, "--session", session_id)
+        self.run_worker(
+            "bob", "message", "--session", session_id, "--kind", "final_result",
+            "--actor-agent", "bob-agent", "--text", "Relay-only collaboration complete.",
+        )
+        alice_final = self._wait_worker(
+            "alice", "inspect", lambda item: item.get("status") == "completed" and item.get("event_count") == 6,
+            "--session", session_id,
+        )
+        bob_final = self._wait_worker(
+            "bob", "inspect", lambda item: item.get("status") == "completed" and item.get("event_count") == 6,
+            "--session", session_id,
+        )
+
+        self.stop_runtime("bob")
+        offline = self.run_worker(
+            "alice", "dispatch", "--peer", "bob", "--sender-agent", "alice-agent",
+            "--receiver-agent", "bob-agent", "--goal", "Arrive exactly once after Bob restarts",
+        )
+        offline_id = str(offline["session_id"])
+        mailbox = self.run_worker("bob", "relay-inbox")
+        if mailbox.get("message_count", 0) < 1:
+            raise RuntimeError("Bob's offline relay mailbox did not retain the collaboration")
+        self.restart_runtime("bob")
+        first_arrival = self._wait_worker(
+            "bob", "inspect", lambda item: item.get("event_count") == 1, "--session", offline_id,
+        )
+        self.stop_runtime("bob")
+        self.restart_runtime("bob")
+        time.sleep(6)
+        second_arrival = self.run_worker("bob", "inspect", "--session", offline_id)
+        if second_arrival.get("event_ids") != first_arrival.get("event_ids"):
+            raise RuntimeError("Runtime restart duplicated a relay-delivered collaboration")
+
+        alice_export = self.run_worker("alice", "export", "--session", session_id)
+        bob_export = self.run_worker("bob", "export", "--session", session_id)
+        for exported in (alice_export, bob_export):
+            if not exported["deterministic"] or exported["contains_private_key"] or exported["contains_api_key"]:
+                raise RuntimeError(f"Product export was non-deterministic or unredacted: {exported}")
+        return {
+            "setup": setup, "session_id": session_id, "dispatch": dispatch,
+            "bob_received": bob_received, "alice_final": alice_final, "bob_final": bob_final,
+            "offline_dispatch": offline, "first_arrival": first_arrival,
+            "second_arrival": second_arrival, "alice_export": alice_export, "bob_export": bob_export,
+        }
+
     def _start_relay(self) -> None:
         process = subprocess.Popen(
             [
@@ -152,6 +324,7 @@ class TwoNodeSmokeHarness:
                 "127.0.0.1",
                 "--port",
                 str(self.relay_port),
+                "--no-access-log",
             ],
             cwd=self.relay_dir,
             env=self.relay_env,
@@ -271,8 +444,6 @@ class TwoNodeSmokeHarness:
                 "127.0.0.1",
                 "--port",
                 str(port),
-                "--public-endpoint",
-                f"http://127.0.0.1:{port}",
                 "--no-fetch",
             ],
             env=environment,
@@ -355,6 +526,12 @@ class TwoNodeSmokeHarness:
                     f"STDOUT:\n{stdout.decode(errors='replace')}\n"
                     f"STDERR:\n{stderr.decode(errors='replace')}"
                 )
+        # The legacy direct-socket gate uses local test routing without ever
+        # advertising loopback as an Internet-reachable directory endpoint.
+        with sqlite3.connect(self.alice_profile_dir / "kin.db") as conn:
+            conn.execute("UPDATE contacts SET endpoint = ? WHERE username = 'bob'", (f"http://127.0.0.1:{self.bob_port}",))
+        with sqlite3.connect(self.bob_profile_dir / "kin.db") as conn:
+            conn.execute("UPDATE contacts SET endpoint = ? WHERE username = 'alice'", (f"http://127.0.0.1:{self.alice_port}",))
 
     @staticmethod
     def _start_pair(
@@ -490,6 +667,15 @@ class TwoNodeSmokeHarness:
 
     def run_v11_phase_b(self) -> dict[str, Any]:
         """Exercise Phase B relay, restart, expiry, and artifact persistence gates."""
+        # Automatic encrypted card-sync controls share this mailbox. Drain their
+        # startup exchange so the following count proves the session envelope.
+        for _ in range(4):
+            self.run_worker("bob", "poll-relay")
+            self.run_worker("alice", "poll-relay")
+            if self.run_worker("bob", "relay-inbox").get("message_count") == 0:
+                break
+        else:
+            raise RuntimeError("Startup card synchronization did not quiesce before Phase B")
         # 1. Bob is offline at dispatch; the real relay retains exactly one envelope.
         self.stop_node("bob", crash=True)
         relay_dispatch = self.run_worker(

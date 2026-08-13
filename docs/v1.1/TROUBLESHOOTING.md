@@ -1,21 +1,29 @@
-# Troubleshooting
-Start with `kin --profile NAME doctor --plain`. It checks package/profile,
-keychain, identity, relay/directory, node/tunnel, cards, provider credentials,
-Inbox, and migration/recovery state without printing secrets.
+# Troubleshooting KIN V1.1
 
-- **`kin` is not found:** open a new terminal after installation or run
-  `%LOCALAPPDATA%\KIN\bin\kin.cmd`.
-- **Keychain failure:** use a normal signed-in Windows desktop session and verify
-  Windows Credential Manager is available. Never set `KIN_UNSAFE_TEST_KEYRING`
-  outside isolated tests.
-- **Relay offline:** keep the node running or retry `kin fetch`; queued state must
-  remain visible and safe. Do not resend by creating duplicate raw envelopes.
-- **Tunnel unavailable:** install `cloudflared` yourself or provide a managed HTTPS
-  endpoint. KIN never silently installs it.
-- **Migration required:** run the documented dry-run and migration. Do not modify
-  the database.
-- **Small/plain terminal:** use an 80x24-or-larger terminal or the `--plain`/`--json`
-  CLI equivalents. Recoverable failures should render a next action, not traceback.
+## KIN Network says Reconnecting or Offline
 
-Before reporting an incident, redact usernames if sensitive, absolute paths,
-tokens, keys, recovery words, private notes, and session content.
+Leave KIN open or restart it from the Start menu. Signed outbound work stays in the local encrypted durable queue and retries automatically. Do not recreate the Dispatch: that can make a second collaboration.
+
+If the state persists, open **Settings → Network** and use **Retry**. Advanced users can run `kin runtime status` and `kin doctor --plain`.
+
+## An invite will not open
+
+Ask the sender for a new complete `kin://pair/...` invite. KIN rejects oversized, malformed, unsupported, or checksum-mismatched invites before writing anything. Opening a valid invite still does not create trust; compare the fingerprint separately.
+
+## The other person's agent is not visible
+
+Confirm that both people completed fingerprint verification and each shows **KIN Network — Connected**. Safe PublishedAgentCards synchronize automatically through the encrypted mailbox. Private adapter configuration, commands, paths, URLs, credentials, boundaries, and autonomy rules are never synchronized.
+
+## An agent says Needs key
+
+Reconnect its provider from **Agents → Connect AI**. Credentials must be stored in Windows Credential Manager for the same signed-in Windows account that runs KIN. Never use `KIN_UNSAFE_TEST_KEYRING` outside isolated automated tests.
+
+## KIN will not start
+
+Launch it from the Start menu. If the shortcut is missing, rerun the verified release artifact; upgrade preserves the profile. Security software may quarantine unsigned acceptance candidates, so official releases should be Authenticode-signed.
+
+## Advanced diagnostics
+
+Use `kin doctor --plain`, `kin runtime restart`, or the custom relay control under **Settings → Advanced → Network**. A public tunnel is never required for baseline use. Small terminals should be at least 80×24; advanced CLI users can select `--plain` or `--json`.
+
+Incident reports must exclude recovery words, provider keys, private keys, private notes, plaintext session content, absolute private paths, and database files.

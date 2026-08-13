@@ -21,6 +21,11 @@ wheels/
 *.egg-info/
 .installed.cfg
 *.egg
+.product-build/
+product-ci/
+release/*.exe
+release/*.whl
+release/*.tar.gz
 
 # Testing & Coverage
 .pytest_cache/

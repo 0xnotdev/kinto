@@ -5,8 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 import keyring
 
-from kin.schemas import AgentAvailability, AgentCard, WebhookAdapterConfig, LocalCommandAdapterConfig
-from kin.identity.storage import get_agent_credential_service
+from kin.schemas import AgentAvailability, AgentCard, EmbeddedAdapterConfig, WebhookAdapterConfig, LocalCommandAdapterConfig
+from kin.identity.storage import SecretNotFoundError, get_agent_credential_service, load_llm_api_key
 
 AVAILABILITY_EXPLANATIONS: dict[AgentAvailability, str] = {
     AgentAvailability.READY: "Ready to accept work.",
@@ -40,7 +40,16 @@ def compute_availability(
     if not enabled:
         return AgentAvailability.POLICY_BLOCKED
 
-    if isinstance(card.adapter, WebhookAdapterConfig):
+    if isinstance(card.adapter, EmbeddedAdapterConfig):
+        # Supported remote product presets have an explicit credential contract.
+        # Imported custom/LiteLLM providers retain their adapter-defined seam.
+        if card.adapter.provider.lower() in {"openrouter", "openai"}:
+            try:
+                if not load_llm_api_key(profile, card.adapter.provider):
+                    return AgentAvailability.NEEDS_KEY
+            except SecretNotFoundError:
+                return AgentAvailability.NEEDS_KEY
+    elif isinstance(card.adapter, WebhookAdapterConfig):
         service_name = get_agent_credential_service(profile, card.id, "webhook_secret")
         secret = keyring.get_password(service_name, "webhook_secret")
         if secret is None:

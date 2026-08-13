@@ -65,14 +65,14 @@ def _profile_context(profile: str) -> tuple[Any, bytes, ed25519.Ed25519PrivateKe
     return conn, vault_key, identity_key, x25519_key, str(row[0])
 
 
-def _contact_endpoint(conn: Any, peer_username: str) -> str:
+def _contact_endpoint(conn: Any, peer_username: str) -> str | None:
     row = conn.execute(
         "SELECT endpoint FROM contacts WHERE username = ? AND fingerprint_verified_at IS NOT NULL",
         (peer_username,),
     ).fetchone()
-    if not row or not row[0]:
-        raise RuntimeError(f"Verified contact '{peer_username}' has no endpoint")
-    return str(row[0])
+    if not row:
+        raise RuntimeError(f"Verified contact '{peer_username}' was not found")
+    return str(row[0]) if row[0] else None
 
 
 def _contact_public_key(conn: Any, peer_username: str) -> ed25519.Ed25519PublicKey | None:
@@ -183,6 +183,11 @@ def main() -> None:
     inspect_artifact_parser = subparsers.add_parser("inspect-artifact")
     inspect_artifact_parser.add_argument("--artifact", required=True)
 
+    subparsers.add_parser("inspect-cards")
+
+    export_parser = subparsers.add_parser("export")
+    export_parser.add_argument("--session", required=True)
+
     args = parser.parse_args()
     conn, vault_key, identity_key, x25519_key, username = _profile_context(args.profile)
     try:
@@ -194,6 +199,8 @@ def main() -> None:
                 identity_key,
                 args.peer,
                 _contact_endpoint(conn, args.peer),
+                my_x25519_private_key=x25519_key,
+                relay_url=relay_url,
             )
             output = {
                 "operation": "sync-cards",
@@ -411,7 +418,7 @@ def main() -> None:
                 "offered_by": metadata.offered_by,
                 "size_bytes": metadata.size_bytes,
             }
-        else:
+        elif args.operation == "inspect-artifact":
             metadata = get_artifact_metadata(conn, args.artifact)
             raw_bytes = load_artifact_bytes(conn, vault_key, args.artifact)
             output = {
@@ -426,6 +433,24 @@ def main() -> None:
                 "mime_type": metadata.mime_type,
                 "size_bytes": metadata.size_bytes,
                 "content": raw_bytes.decode("utf-8", errors="replace"),
+            }
+        elif args.operation == "inspect-cards":
+            rows = conn.execute(
+                "SELECT peer_username, agent_id, status FROM peer_agent_cards ORDER BY peer_username, agent_id"
+            ).fetchall()
+            output = {"operation": "inspect-cards", "profile": args.profile, "cards": [list(row) for row in rows]}
+        else:
+            from kin.cli_v11 import export_session_content
+
+            profile_dir = Path.home() / ".kin" / "profiles" / args.profile
+            first = export_session_content(args.profile, profile_dir, args.session, export_format="json")
+            second = export_session_content(args.profile, profile_dir, args.session, export_format="json")
+            output = {
+                "operation": "export", "profile": args.profile,
+                "deterministic": first == second,
+                "sha256": hashlib.sha256(first.encode("utf-8")).hexdigest(),
+                "contains_private_key": "private_key" in first.lower(),
+                "contains_api_key": "api_key" in first.lower(),
             }
         print(json.dumps(output, sort_keys=True))
     finally:

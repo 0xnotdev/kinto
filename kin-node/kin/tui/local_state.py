@@ -7,7 +7,6 @@ and relay reachability. Used by First Flight and Home Screen (§14.6 Phase B).
 from datetime import datetime, timezone
 import json
 import logging
-import os
 import sqlite3
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple, Union
@@ -18,12 +17,13 @@ import httpx
 
 from kin.agent_registry.loader import load_card_file
 from kin.agent_registry.registry import scan_local_cards
-from kin.cli import DEFAULT_RELAY_URL, open_profile_db
+from kin.cli import open_profile_db
+from kin.network.config import resolve_network_config
 from kin.context_pantry import PantryValidationError, build_reviewed_context_pack
 from kin.identity.fingerprint import compute_fingerprint
 from kin.identity.storage import get_or_create_vault_key, load_private_key
 from kin.schemas import ActionClass, ApprovalRequest, InternalEventKind, MessageKind, RiskLabel
-from kin.storage.db import create_schema
+from kin.storage.db import create_schema, get_setting
 from kin.storage.vault import decrypt_field_or_plaintext
 from kin.tui.state import (
     AgentCardView,
@@ -45,6 +45,13 @@ def ensure_profile_db(db_path: Path) -> sqlite3.Connection:
     conn = open_profile_db(db_path)
     create_schema(conn)
     return conn
+
+
+def _resolved_relay_url(conn: sqlite3.Connection | None = None, explicit: str | None = None) -> str | None:
+    return resolve_network_config(
+        explicit_relay_url=explicit,
+        profile_relay_override=get_setting(conn, "relay_url_override") if conn is not None else None,
+    ).relay_url
 
 
 def get_local_identity_info(profile_name: str, profile_dir: Path) -> Tuple[bool, Optional[str], Optional[str]]:
@@ -951,7 +958,7 @@ def tag_in_session_agent(
             session_id,
             replacement_agent_id,
             owner_x25519_privkey=owner_x25519,
-            relay_url=relay_url or os.environ.get("KIN_RELAY_URL", DEFAULT_RELAY_URL),
+            relay_url=_resolved_relay_url(conn, relay_url),
             http_client=http_client,
             now=now,
         )
@@ -1042,7 +1049,7 @@ def dispatch_new_session(
             max_turns=max_turns,
             http_client=http_client,
             context_pack=context_pack,
-            relay_url=os.environ.get("KIN_RELAY_URL", DEFAULT_RELAY_URL),
+            relay_url=_resolved_relay_url(conn),
         )
         return True, result, None
     except CapabilityMismatchError as exc:
@@ -1156,7 +1163,7 @@ def send_human_message_to_session_action(
             )
         status = row[0]
 
-        r_url = relay_url or os.environ.get("KIN_RELAY_URL", DEFAULT_RELAY_URL)
+        r_url = _resolved_relay_url(conn, relay_url)
         from kin.transport.v11 import respond_to_session, send_session_message
 
         if status in ("peer_review", "needs_clarification"):
@@ -1291,7 +1298,7 @@ def respond_to_session_action(
             decision=decision,
             accepting_agent_id=accepting_agent_id,
             reason_or_question=reason_or_question,
-            relay_url=relay_url or os.environ.get("KIN_RELAY_URL", DEFAULT_RELAY_URL),
+            relay_url=_resolved_relay_url(conn, relay_url),
             now=now,
             http_client=http_client,
         )
@@ -1360,7 +1367,7 @@ def advance_session_turn_action(
             session_id,
             profile_name=profile_name,
             owner_x25519_privkey=x25519_key,
-            relay_url=os.environ.get("KIN_RELAY_URL", DEFAULT_RELAY_URL),
+            relay_url=_resolved_relay_url(conn),
             now=now,
         )
         return True, result, None
@@ -1476,7 +1483,7 @@ def query_health_snapshot(
     # ``probe_relay=False`` lets interactive callers defer the only network I/O
     # while preserving all local identity, keychain, and inbox evidence.
     p_dir = profile_dir or (Path.home() / ".kin" / "profiles" / profile_name)
-    r_url = relay_url or os.environ.get("KIN_RELAY_URL", DEFAULT_RELAY_URL)
+    r_url = _resolved_relay_url(explicit=relay_url)
 
     has_identity, username, _ = get_local_identity_info(profile_name, p_dir)
     relay_ok = False

@@ -32,6 +32,7 @@ dev = [
     "pytest-asyncio==1.4.0",
     "pytest-textual-snapshot==1.1.0",
 ]
+product = ["pyinstaller==6.16.0"]
 
 [project.scripts]
 kin = "kin.cli:app"
@@ -39,6 +40,9 @@ kin-tui = "kin.tui.__main__:main"
 
 [tool.setuptools.packages.find]
 include = ["kin*"]
+
+[tool.setuptools.package-data]
+kin = ["product_defaults.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -100,8 +100,8 @@ def test_cli_agent_import_and_list(cli_home: Path, tmp_path: Path):
     cards_json = parse_json_output(r_list_json)
     assert len(cards_json) == 1
     assert cards_json[0]["agent_id"] == "import-agent"
-    assert cards_json[0]["availability"] == "ready"
-    assert cards_json[0]["availability_reason"] == "Ready to accept work."
+    assert cards_json[0]["availability"] == "needs_key"
+    assert cards_json[0]["availability_reason"] == AVAILABILITY_EXPLANATIONS[AgentAvailability.NEEDS_KEY]
 
 
 def test_cli_agent_inspect_and_publish(cli_home: Path, tmp_path: Path):
@@ -170,7 +170,7 @@ def test_cli_agent_enable_disable(cli_home: Path, tmp_path: Path):
     r_list2 = runner.invoke(app, ["--profile", "testprofile", "agent", "list", "--json"])
     data2 = parse_json_output(r_list2)
     assert data2[0]["enabled"] is True
-    assert data2[0]["availability"] == "ready"
+    assert data2[0]["availability"] == "needs_key"
 
 
 def test_all_availability_reasons_in_cli_output(cli_home: Path, tmp_path: Path):
@@ -201,6 +201,7 @@ def test_all_availability_reasons_in_cli_output(cli_home: Path, tmp_path: Path):
 
     # 3. READY: Embedded adapter
     emb_dict = create_agent_yaml("emb-ready-agent", "embedded", profile)
+    emb_dict["adapter"] = {"type": "embedded", "provider": "ollama", "model": "ollama/llama3.1"}
     emb_file = tmp_path / "emb-ready-agent.yaml"
     emb_file.write_text(yaml.dump(emb_dict))
     runner.invoke(app, ["--profile", profile, "agent", "import", str(emb_file)])

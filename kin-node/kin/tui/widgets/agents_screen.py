@@ -12,6 +12,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 from textual.widgets import Static
+from textual.events import Key
 
 from kin.tui.local_state import (
     get_all_agent_summaries,
@@ -68,6 +69,7 @@ class AgentsScreenWidget(LifecycleWidgetMixin, Static):
         self.selected_agent_id = selected_agent_id
         self.filter_tag = filter_tag
         self.search_query = search_query
+        self.recoverable_error = None
 
         self.set_lifecycle_state(WidgetLifecycleState.NORMAL)
 
@@ -84,6 +86,33 @@ class AgentsScreenWidget(LifecycleWidgetMixin, Static):
     def select_agent(self, agent_id: str) -> None:
         self.selected_agent_id = agent_id
         self.refresh()
+
+    def on_key(self, event: Key) -> None:
+        if event.key.lower() != "c":
+            return
+        from kin.tui.first_flight import FirstFlightController
+        from kin.tui.widgets.first_flight_modal import FirstFlightFieldsModal
+        controller = FirstFlightController(self.profile_name, self.profile_dir)
+
+        def connected(values):
+            if not values:
+                return
+            error = controller.connect_ai(values["provider"], values["model"], values["api_key"], values["name"], values["description"])
+            if error:
+                self.recoverable_error = error
+                self.set_lifecycle_state(WidgetLifecycleState.RECOVERABLE_ERROR)
+                self.refresh()
+            else:
+                self.refresh()
+
+        self.app.push_screen(FirstFlightFieldsModal("Connect your AI", [
+            ("provider", "Provider", False, "openrouter"),
+            ("model", "Model", False, "openrouter/openai/gpt-4o-mini"),
+            ("api_key", "API key", True, ""),
+            ("name", "Agent name", False, "My Agent"),
+            ("description", "Description / role", False, "General collaboration"),
+        ], "Credentials stay in the secure OS credential manager."), connected)
+        event.stop()
 
     def render(self) -> RenderableType:
         accent = self._c("accent.primary", "#bb9af7")
@@ -124,11 +153,10 @@ class AgentsScreenWidget(LifecycleWidgetMixin, Static):
         # Check unpaired / empty states
         if len(all_agents) == 0:
             return Panel(
-                f"[bold {warn}]NO AGENTS CONFIGURED[/bold {warn}]\n\n"
-                "Your local agent roster is empty. You can:\n"
-                " • Import a local agent YAML card file\n"
-                " • Or pair contacts in the Network screen to discover peer agents.\n\n"
-                "[dim]Press [I] or run /import to connect an agent card file.[/dim]",
+                f"[bold {warn}]ADD YOUR FIRST AGENT[/bold {warn}]\n\n"
+                "Connect a supported AI with safe defaults.\n"
+                f"[bold {accent}]Press [C] Connect AI[/bold {accent}]\n\n"
+                "[dim]Advanced Agent Card YAML, local command, webhook, and SDK options remain available from the CLI.[/dim]",
                 title=f"[bold {ok}]Agents Workspace[/bold {ok}]",
                 border_style="yellow",
             )

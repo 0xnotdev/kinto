@@ -1,41 +1,28 @@
-# KIN V1.1 Boundaries and Release Gates
+# KIN V1.1 boundaries and external release gates
 
-Updated: 2026-08-12.
+Updated: 2026-08-13.
 
-There are no knowingly unfinished V1.1 product code paths represented as
-available. The following are intentional architecture boundaries or external
-release gates, not hidden implementation deferrals.
+There are no knowingly unfinished normal-onboarding code paths represented as available. These are intentional boundaries or human/external gates.
 
 ## Product boundaries
 
-- KIN V1.1 supports exactly two independent owners per session. Public
-  discovery, global reputation, payments, multi-owner teams, direct peer tool
-  control, and a graphical client are outside V1.1 by specification.
-- The relay stores routing metadata and opaque X25519 ciphertext. It cannot
-  decrypt collaboration content. Relay availability is not required for local
-  history or direct delivery; signed outbound envelopes enter the encrypted
-  durable retry queue when both paths are unavailable.
-- A secure OS credential backend is mandatory in production. The
-  `KIN_UNSAFE_TEST_KEYRING` escape hatch is rejected unless explicitly enabled
-  and is only for isolated tests.
-- Local SQLite append-only triggers and peer signatures provide the V1.1 audit
-  model. Root-level compromise of a device is outside the threat boundary.
-- Advanced export templates are P2. V1.1 includes deterministic plain-text
-  export, policy redaction, private-note exclusion, and signed-note promotion.
+- V1.1 supports two independent owners per session. Public discovery, reputation, payments, teams, multi-owner sessions, marketplace behavior, and remote peer tool control are out of scope.
+- The terminal-native interface is the product UI; V1.1 does not include a graphical desktop or browser application.
+- Baseline networking uses the encrypted relay and needs no public node. Optional direct transport requires an owner-configured remotely reachable HTTPS endpoint.
+- Relay availability is required for two offline/relay-only owners to exchange new data, but not for local history. Signed outbound envelopes remain in the durable queue during outages.
+- Provider account creation and paid-provider credentials are external. Local Ollama is supported when the user has separately installed and started it.
+- A secure same-user OS credential backend is mandatory. Machine-account services are unsupported because they cannot safely share the user's credential context.
+- The relay sees routing metadata and ciphertext but cannot decrypt collaboration bodies or execute agents. Device administrator compromise is outside the local threat boundary.
+- Artifact receipt, import, and patch application remain separate explicit actions.
 
-## Human and publication gates
+## Publication gates
 
-The repository is a release candidate until all items below are complete:
+Before official release:
 
-1. Review and commit the final diff on a clean tree.
-2. Create and verify signed tag `v1.1.0`.
-3. Run `scripts/build_release.ps1`; upload both distributions and
-   `SHA256SUMS` to the matching immutable GitHub release.
-4. Execute `docs/v1.1/TWO-LAPTOP-ACCEPTANCE.md` on two independent Windows
-   laptops/accounts and retain only redacted evidence.
-5. Obtain the product and security owner signatures in
-   `docs/v1.1/RELEASE-CHECKLIST.md`.
+1. Deploy and supply the final real HTTPS product relay URL.
+2. Create and verify trusted signed tag `v1.1.0`.
+3. Build/checksum all artifacts from that clean tag and apply Windows Authenticode signing where required.
+4. Run the product-level procedure in `docs/v1.1/TWO-LAPTOP-ACCEPTANCE.md` on two independent machines and humans.
+5. Obtain product, security, and release-owner signoff.
 
-Until those external gates pass, the honest decision is **NO RELEASE**, even
-when every automated suite is green. Development installs from the reviewed
-checkout remain supported for acceptance testing.
+An unsigned locally built `KIN-Setup-1.1.0.exe` is an acceptance candidate, not a published release.

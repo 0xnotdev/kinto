@@ -4,6 +4,7 @@ Provides user controls for Theme selection, Color Depth override,
 ASCII Fallback Mode, and Reduced Motion.
 """
 
+from pathlib import Path
 from typing import Callable, Optional
 from textual.app import ComposeResult
 from textual.containers import Container, Vertical
@@ -61,6 +62,8 @@ class SettingsScreenWidget(Static, LifecycleWidgetMixin):
         color_depth: str = "auto",
         ascii_fallback: bool = False,
         reduced_motion: bool = False,
+        profile_name: str = "default",
+        profile_dir: Optional[Path] = None,
         on_preference_change: Optional[Callable[[str, object], None]] = None,
         **kwargs,
     ):
@@ -71,12 +74,30 @@ class SettingsScreenWidget(Static, LifecycleWidgetMixin):
         self.ascii_fallback = ascii_fallback
         self.reduced_motion = reduced_motion
         self.on_preference_change = on_preference_change
+        self.profile_name = profile_name
+        self.profile_dir = profile_dir or (Path.home() / ".kin" / "profiles" / profile_name)
 
     def compose(self) -> ComposeResult:
-        yield Label("KIN SYSTEM PREFERENCES & ACCESSIBILITY", classes="settings-title")
+        from kin.runtime.manager import RuntimeManager
+        from kin.version import KIN_VERSION
+        runtime = RuntimeManager(self.profile_name, self.profile_dir).status()
+        network = "Connected" if runtime.relay_connected else "Reconnecting" if runtime.running else "Offline"
+        yield Label("KIN SETTINGS", classes="settings-title")
 
         with Vertical(classes="settings-section"):
-            yield Label("Theme Selection (§8.1):")
+            yield Label(f"GENERAL\nKIN {KIN_VERSION} · Identity and data stored locally")
+
+        with Vertical(classes="settings-section"):
+            yield Label("AI / AGENTS\nProvider credentials are protected by the OS credential manager.")
+
+        with Vertical(classes="settings-section"):
+            yield Label(f"NETWORK\n{network} · Relay delivery retries automatically · Direct connection optional")
+
+        with Vertical(classes="settings-section"):
+            yield Label("PRIVACY / SECURITY\nIdentity keys remain local. Consequential actions require local owner policy.")
+
+        with Vertical(classes="settings-section"):
+            yield Label("ACCESSIBILITY · Theme:")
             yield Select(
                 THEME_OPTIONS,
                 value=self.current_theme,

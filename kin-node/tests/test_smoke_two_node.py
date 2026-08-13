@@ -83,3 +83,21 @@ def test_two_node_v11_phase_b_real_relay_restart_expiry_and_artifact():
         f"computed={hash_evidence.group(2)}"
     )
     assert "PASS: V1.1 Phase B" in res.stdout
+
+
+@pytest.mark.smoke
+def test_fresh_user_relay_only_product_lifecycle():
+    """Use friendly onboarding, two real runtimes, and no public node endpoints."""
+    script_path = Path(__file__).parent.parent / "scripts" / "smoke_two_node.py"
+    res = subprocess.run(
+        [sys.executable, str(script_path), "--protocol", "product"],
+        capture_output=True, text=True, timeout=240,
+    )
+    print(res.stdout, end="")
+    print(res.stderr, end="", file=sys.stderr)
+    assert res.returncode == 0, (
+        f"Product smoke failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    )
+    assert "relay_only=True, public_endpoints=0" in res.stdout
+    assert "final_events=6, offline_events=1, duplicate_events=0" in res.stdout
+    assert "PASS: fresh-user relay-only product lifecycle" in res.stdout

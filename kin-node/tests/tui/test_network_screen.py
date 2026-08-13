@@ -49,7 +49,7 @@ def test_network_screen_adversarial_redaction_and_truncation():
     # Invariants: full 64-char key strings MUST NOT render
     assert full_pub_key not in rendered
     assert full_x25519_key not in rendered
-    assert "word-apple-banana-cherry" in rendered
+    assert "word · apple · banana · cherry" in rendered
     assert "Alice Smith" in rendered
 
 
@@ -61,8 +61,10 @@ def test_network_screen_empty_unpaired_state():
     screen = NetworkScreenWidget(contacts=[])
     rendered = render_widget_to_text(screen)
 
-    assert "ZERO PAIRED TRUSTED CONTACTS" in rendered
-    assert "kin pair <code>" in rendered
+    assert "NO PEOPLE CONNECTED YET" in rendered
+    assert "Invite someone" in rendered
+    assert "Add someone" in rendered
+    assert "kin pair <code>" not in rendered
     assert "search directory" not in rendered.lower()
 
 
