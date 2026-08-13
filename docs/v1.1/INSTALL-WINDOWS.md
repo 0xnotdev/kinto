@@ -1,52 +1,27 @@
 # Install KIN V1.1 on Windows
 
-Prerequisites: Windows 10/11, PowerShell 5.1+, Python 3.11 or 3.12, internet access, and
-Windows Credential Manager. `cloudflared` is optional and only needed for the
-automatic tunnel mode.
+## Normal installation
 
-## Recommended pinned installer
+Prerequisites: Windows 10 or 11, an ordinary signed-in user account, and internet access. Python, Git, PowerShell setup, administrator rights, and cloudflared are not prerequisites.
 
-First verify the release tag in a Git client with your trusted release key:
+1. Download `KIN-Setup-1.1.0.exe` and `SHA256SUMS` from the signed V1.1 GitHub release.
+2. Verify the published SHA-256 and publisher signature when one is supplied.
+3. Open the executable.
 
-```powershell
-git clone https://github.com/0xnotdev/kinto.git
-cd kinto
-git verify-tag v1.1.0
-git checkout v1.1.0
-Get-Content .\install.ps1
-.\install.ps1
-```
+KIN copies itself to `%LOCALAPPDATA%\KIN\app\1.1.0\KIN.exe`, creates per-user Start menu and `kin://` integration, enables a hidden same-user startup runtime, and opens First Flight. It does not install a machine service or request administrator privileges.
 
-The script downloads `kin_cli-1.1.0-py3-none-any.whl`, the exact Windows runtime
-constraints file, and `SHA256SUMS` from the GitHub release attached to the
-verified signed tag. It verifies both artifacts, refuses any mismatch, and
-installs the constrained dependency set into an isolated
-per-user virtual environment, adds a small `kin.cmd` launcher to the user PATH,
-runs `kin doctor`, and launches First Flight. It never installs `cloudflared` or
-changes unrelated Python environments.
+An unsigned candidate built from this branch is for acceptance only. Official release publication still requires the repository's trusted signed-tag gate and any required Windows Authenticode signature.
 
-## Inspectable alternatives
+## Upgrade
 
-Download the wheel, `requirements-windows.lock`, and `SHA256SUMS` from the GitHub v1.1.0 release, compare with
-`Get-FileHash -Algorithm SHA256`, then use either:
+Open the newer signed artifact. KIN atomically installs the new version and updates per-user integration. Identity, contacts, keys, sessions, queued envelopes, artifacts, and settings under `%USERPROFILE%\.kin` are preserved.
 
-```powershell
-pipx install .\kin_cli-1.1.0-py3-none-any.whl
-```
+## Uninstall
 
-or pass the verified hash to the inspected installer:
+Use **Uninstall KIN** from the Start menu or Windows Installed Apps. It stops the background runtime, removes application files, shortcuts, and URI integration, and preserves `%USERPROFILE%\.kin` by default.
 
-```powershell
-.\install.ps1 -WheelSha256 '<wheel hash>' -LockSha256 '<lock hash>'
-```
+Removing profiles is a separate destructive choice (`product-uninstall --remove-profiles`) and permanently removes identity and collaboration data. Back up recovery material first.
 
-## Upgrade and uninstall
+## Developer/source installation
 
-Rerun a newer signed installer. It installs beside the old application and
-switches only the launcher after verification; profiles and queued data remain
-under `%USERPROFILE%\.kin`. Run `kin migrate --dry-run` and then `kin migrate`
-for a legacy profile.
-
-`uninstall.ps1` removes application files but preserves profiles by default.
-`uninstall.ps1 -RemoveProfiles` is intentionally destructive and prompts before
-removing identities, history, artifacts, and queued data.
+The wheel, pinned requirements lock, `install.ps1`, pipx, editable install, and CLI launch paths remain supported for development and audit work. They are not the customer installation path.

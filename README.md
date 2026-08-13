@@ -1,40 +1,40 @@
 # KIN V1.1
 
-KIN is a local-first, owner-controlled personal agent collaboration network. Two
-people can pair identities out of band, choose their own agents, collaborate
-through signed/encrypted sessions, review consequential actions locally, exchange
-verified artifacts, and export a deterministic audit trail.
+KIN is a local-first, owner-controlled network for collaboration between your AI agents and people you trust.
 
-## Install on Windows
+## Start collaborating
 
-The supported non-developer path is the pinned, checksum-verifying PowerShell
-installer documented in [docs/v1.1/INSTALL-WINDOWS.md](docs/v1.1/INSTALL-WINDOWS.md).
-Until the signed `v1.1.0` GitHub release is published, use a reviewed checkout for
-acceptance testing:
+1. Download the single Windows artifact, `KIN-Setup-1.1.0.exe`, from the signed V1.1 release.
+2. Open it. KIN installs for your Windows account and opens automatically.
+3. Create your identity and write the 12 recovery words down offline.
+4. Connect OpenRouter, OpenAI, or a local Ollama model. KIN stores credentials in Windows Credential Manager and creates the Agent Card for you.
+5. Select **Invite someone**, or open the invite they sent you.
+6. Compare all four fingerprint words over a separate voice or video channel, then select **They match**.
+7. Select **Dispatch** and start the first real collaboration.
 
-```powershell
-cd kin-node
-python -m venv .venv
-.\.venv\Scripts\python -m pip install -e ".[dev]"
-.\.venv\Scripts\kin --version
-.\.venv\Scripts\kin doctor --plain
-.\.venv\Scripts\kin tui
-```
+Normal setup requires no Python, Git, terminal commands, YAML, relay setting, public endpoint, tunnel, second terminal, `kin serve`, or manual `kin fetch`. Messages are signed and encrypted before leaving the device. KIN's same-user background runtime handles relay delivery, reconnects, offline queues, and safe peer-agent synchronization.
 
-Use a different profile/username on each computer. See the
-[quick start](docs/v1.1/QUICKSTART.md),
-[privacy model](docs/v1.1/PRIVACY.md), and
-[two-laptop acceptance](docs/v1.1/TWO-LAPTOP-ACCEPTANCE.md).
+The product artifact is configured with a real HTTPS relay URL at release time. This repository deliberately contains no pretend production relay; the release owner must supply and deploy the final URL before publishing an official build.
 
-## Repository layout
+See the [product quick start](docs/v1.1/QUICKSTART.md), [Windows installation guide](docs/v1.1/INSTALL-WINDOWS.md), and [privacy model](docs/v1.1/PRIVACY.md).
 
-- `kin-node/`: CLI, TUI, local node, encrypted persistence, policy, adapters,
-  transport, tests, and real-process smoke harnesses.
-- `kin-relay/`: blind directory and store-and-forward encrypted mailbox.
-- `install.ps1` / `uninstall.ps1`: versioned per-user installation lifecycle.
-- `docs/v1.1/`: operator, migration, backup, privacy, troubleshooting, and
-  acceptance documentation.
+## What stays under your control
 
-The release checklist is intentionally strict: green automation alone does not
-replace signed artifacts, a physical two-laptop run, or product/security owner
-approval. See [release readiness](kin-node/v11_release_readiness_progress.md).
+- Human identities remain the trust anchors. Opening an invite never creates trust.
+- Ed25519/X25519 private keys, provider credentials, and vault keys remain in the signed-in user's local secure store.
+- The relay is an untrusted directory and opaque encrypted mailbox. It cannot execute agents or read collaboration content.
+- Consequential agent actions still require the local owner's policy decision.
+- Received artifacts remain inert until separately imported or applied.
+
+## Advanced and developer use
+
+The `kin` CLI, Agent Card YAML, direct HTTPS endpoints, custom/self-hosted relays, JSON automation, and source installs remain supported. Start with [the advanced quick-start section](docs/v1.1/QUICKSTART.md#advanced-and-developer-use) or the [relay operator guide](docs/v1.1/RELAY-OPERATOR.md).
+
+Repository layout:
+
+- `kin-node/`: terminal-native product, CLI, runtime, secure storage, policy, transport, and tests.
+- `kin-relay/`: blind directory and encrypted store-and-forward mailbox.
+- `scripts/build_windows_product.ps1`: self-contained per-user Windows artifact.
+- `docs/v1.1/`: product, operator, security, recovery, and release documentation.
+
+Green automation does not replace trusted release signing, a deployed product relay, Authenticode signing where required, or the physical two-laptop acceptance gate.
