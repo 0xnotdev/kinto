@@ -27,7 +27,7 @@ jobs:
         run: python -m pip install -e "./kin-node[dev]"
       - name: Compile all shipped modules
         run: python -m compileall -q kin-node/kin kin-node/scripts
-      - name: Unit, storage, contract, integration, TUI, accessibility, security
+      - name: Unit, TUI, identity-binding, directory-ownership, card-sync replay, and adversarial security
         working-directory: kin-node
         env:
           KIN_UNSAFE_TEST_KEYRING: '1'
@@ -79,13 +79,29 @@ jobs:
           cache: pip
           cache-dependency-path: kin-node/pyproject.toml
       - name: Install build environment
-        run: python -m pip install -e "./kin-node[dev,product]"
+        run: python -m pip install -e "./kin-node[dev,product]" -e ./kin-relay
+      - name: Select isolated non-loopback HTTPS relay address
+        shell: pwsh
+        run: |
+          $address = Get-NetIPAddress -AddressFamily IPv4 |
+            Where-Object { $_.IPAddress -ne '127.0.0.1' -and $_.AddressState -eq 'Preferred' } |
+            Sort-Object InterfaceMetric |
+            Select-Object -First 1 -ExpandProperty IPAddress
+          if (-not $address) { throw 'No non-loopback IPv4 address is available for frozen product E2E.' }
+          "KIN_CI_RELAY_URL=https://${address}:18443" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Build candidate with validated release-time relay configuration
         shell: pwsh
-        run: ./scripts/build_windows_product.ps1 -Candidate -DefaultRelayUrl https://relay.candidate.test -OutputDirectory product-ci
-      - name: Prove self-contained install, First Flight, runtime, upgrade, and safe uninstall
+        run: ./scripts/build_windows_product.ps1 -Candidate -DefaultRelayUrl $env:KIN_CI_RELAY_URL -OutputDirectory product-ci
+      - name: Prove self-contained install, First Flight, installed autostart target, and safe uninstall
         shell: pwsh
         run: '& .\product-ci\KIN-Setup-1.1.0.exe --product-smoke'
+      - name: Prove real Windows Credential Manager round trip
+        shell: pwsh
+        env:
+          KIN_PRODUCT_E2E: '1'
+        run: '& .\product-ci\KIN-Setup-1.1.0.exe --windows-credential-smoke'
+      - name: Frozen EXE HTTPS relay-only E2E and live-runtime upgrade
+        run: python scripts/frozen_product_e2e.py --artifact product-ci/KIN-Setup-1.1.0.exe --relay-url $env:KIN_CI_RELAY_URL
 
   packaging:
     name: Build and clean-wheel install (${{ matrix.os }})
