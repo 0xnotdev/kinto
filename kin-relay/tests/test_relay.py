@@ -5,10 +5,13 @@ from __future__ import annotations
 import sqlite3
 import tempfile
 import json
+import secrets
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
+from cryptography.hazmat.primitives.asymmetric import ed25519, x25519
+import rfc8785
 
 from kin_relay.app import app
 from kin_relay.db import get_connection, create_schema
@@ -37,26 +40,41 @@ def client(temp_db) -> TestClient:
         yield c
 
 
+def registration_payload(
+    private_key: ed25519.Ed25519PrivateKey,
+    username: str,
+    *,
+    endpoint: str | None = None,
+    x25519_public_key: str | None = None,
+) -> dict[str, str]:
+    body = {
+        "schema": "kin.directory-registration/1",
+        "protocol_version": "1.1",
+        "username": username,
+        "public_key": private_key.public_key().public_bytes_raw().hex(),
+        "x25519_public_key": x25519_public_key
+        or x25519.X25519PrivateKey.generate().public_key().public_bytes_raw().hex(),
+        "endpoint": endpoint or f"https://{username}.kin.dev",
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "request_id": secrets.token_hex(16),
+    }
+    return {**body, "signature": private_key.sign(rfc8785.dumps(body)).hex()}
+
+
 def test_registration_idempotency_and_update(client) -> None:
     """Test that registering a new contact works, re-registering is idempotent, and endpoint can be updated."""
     # 1. First-time registration
-    payload = {
-        "username": "alice",
-        "public_key": "pubkey-alice-123",
-        "x25519_public_key": "x25519-alice-123",
-        "endpoint": "https://alice.kin.dev",
-    }
+    private_key = ed25519.Ed25519PrivateKey.generate()
+    x_public = x25519.X25519PrivateKey.generate().public_key().public_bytes_raw().hex()
+    payload = registration_payload(private_key, "alice", x25519_public_key=x_public)
     r = client.post("/directory/register", json=payload)
     assert r.status_code == 200
     assert r.json() == {"status": "registered"}
 
     # 2. Idempotent re-registration with same username & key (updating the endpoint)
-    updated_payload = {
-        "username": "alice",
-        "public_key": "pubkey-alice-123",
-        "x25519_public_key": "x25519-alice-123",
-        "endpoint": "https://new-alice.kin.dev",
-    }
+    updated_payload = registration_payload(
+        private_key, "alice", endpoint="https://new-alice.kin.dev", x25519_public_key=x_public
+    )
     r = client.post("/directory/register", json=updated_payload)
     assert r.status_code == 200
 
@@ -64,33 +82,24 @@ def test_registration_idempotency_and_update(client) -> None:
     r = client.get("/directory/lookup/alice")
     assert r.status_code == 200
     data = r.json()
-    assert data["public_key"] == "pubkey-alice-123"
-    assert data["x25519_public_key"] == "x25519-alice-123"
+    assert data["public_key"] == private_key.public_key().public_bytes_raw().hex()
+    assert data["x25519_public_key"] == x_public
     assert data["endpoint"] == "https://new-alice.kin.dev"
 
 
 def test_registration_conflict_different_keys(client) -> None:
     """Test that attempting to register an existing username with a different key fails."""
     # Register alice first
-    payload = {
-        "username": "alice",
-        "public_key": "pubkey-alice-123",
-        "x25519_public_key": "x25519-alice-123",
-        "endpoint": "https://alice.kin.dev",
-    }
+    owner = ed25519.Ed25519PrivateKey.generate()
+    payload = registration_payload(owner, "alice")
     r = client.post("/directory/register", json=payload)
     assert r.status_code == 200
 
     # Register alice again with a different public key (conflict)
-    conflict_payload = {
-        "username": "alice",
-        "public_key": "pubkey-alice-different",
-        "x25519_public_key": "x25519-alice-123",
-        "endpoint": "https://alice.kin.dev",
-    }
+    conflict_payload = registration_payload(ed25519.Ed25519PrivateKey.generate(), "alice")
     r = client.post("/directory/register", json=conflict_payload)
-    assert r.status_code == 409
-    assert "already registered to a different key" in r.json()["detail"]
+    assert r.status_code == 401
+    assert "Invalid directory registration signature" in r.json()["detail"]
 
 
 def test_lookup_not_found(client) -> None:
@@ -118,15 +127,7 @@ def test_mailbox_delivery_and_inbox_fetch_roundtrip(client) -> None:
         priv = ed25519.Ed25519PrivateKey.generate()
         pub = priv.public_key().public_bytes_raw().hex()
         keys[user] = (priv, pub)
-        client.post(
-            "/directory/register",
-            json={
-                "username": user,
-                "public_key": pub,
-                "x25519_public_key": f"x25519-{user}",
-                "endpoint": f"https://{user}.kin.dev",
-            },
-        )
+        client.post("/directory/register", json=registration_payload(priv, user))
 
     # 2. Deliver message to Bob's mailbox
     payload = {"sender_username": "alice", "encrypted_blob": "encrypted-msg-for-bob"}
@@ -205,15 +206,7 @@ def test_ack_signature_is_bound_to_message_ids(client) -> None:
     from cryptography.hazmat.primitives.asymmetric import ed25519
 
     private_key = ed25519.Ed25519PrivateKey.generate()
-    client.post(
-        "/directory/register",
-        json={
-            "username": "bob",
-            "public_key": private_key.public_key().public_bytes_raw().hex(),
-            "x25519_public_key": "x25519-bob",
-            "endpoint": "https://bob.kin.dev",
-        },
-    )
+    client.post("/directory/register", json=registration_payload(private_key, "bob"))
     timestamp = datetime.now(timezone.utc).isoformat()
     inbox_signature = private_key.sign(f"bob:{timestamp}".encode("utf-8")).hex()
     response = client.post(
@@ -231,15 +224,7 @@ def test_expired_messages_not_returned(client, temp_db) -> None:
     # 1. Register Bob
     bob_priv = ed25519.Ed25519PrivateKey.generate()
     bob_pub = bob_priv.public_key().public_bytes_raw().hex()
-    client.post(
-        "/directory/register",
-        json={
-            "username": "bob",
-            "public_key": bob_pub,
-            "x25519_public_key": "x25519-bob",
-            "endpoint": "https://bob.kin.dev",
-        },
-    )
+    client.post("/directory/register", json=registration_payload(bob_priv, "bob"))
 
     # 2. Manually insert one expired message and one active message into the DB
     conn = get_connection(temp_db)
@@ -300,15 +285,7 @@ def test_inbox_auth_invalid_signature(client) -> None:
     # Register Bob
     bob_priv = ed25519.Ed25519PrivateKey.generate()
     bob_pub = bob_priv.public_key().public_bytes_raw().hex()
-    client.post(
-        "/directory/register",
-        json={
-            "username": "bob",
-            "public_key": bob_pub,
-            "x25519_public_key": "x25519-bob",
-            "endpoint": "https://bob.kin.dev",
-        },
-    )
+    client.post("/directory/register", json=registration_payload(bob_priv, "bob"))
 
     ts = datetime.now(timezone.utc).isoformat()
     bad_sig = "ff" * 64
@@ -332,15 +309,7 @@ def test_inbox_auth_stale_timestamp(client) -> None:
     # Register Bob
     bob_priv = ed25519.Ed25519PrivateKey.generate()
     bob_pub = bob_priv.public_key().public_bytes_raw().hex()
-    client.post(
-        "/directory/register",
-        json={
-            "username": "bob",
-            "public_key": bob_pub,
-            "x25519_public_key": "x25519-bob",
-            "endpoint": "https://bob.kin.dev",
-        },
-    )
+    client.post("/directory/register", json=registration_payload(bob_priv, "bob"))
 
     # 6 minutes ago
     stale_ts = (datetime.now(timezone.utc) - timedelta(minutes=6)).isoformat()
@@ -366,15 +335,7 @@ def test_inbox_auth_future_timestamp(client) -> None:
     # Register Bob
     bob_priv = ed25519.Ed25519PrivateKey.generate()
     bob_pub = bob_priv.public_key().public_bytes_raw().hex()
-    client.post(
-        "/directory/register",
-        json={
-            "username": "bob",
-            "public_key": bob_pub,
-            "x25519_public_key": "x25519-bob",
-            "endpoint": "https://bob.kin.dev",
-        },
-    )
+    client.post("/directory/register", json=registration_payload(bob_priv, "bob"))
 
     # 6 minutes in the future
     future_ts = (datetime.now(timezone.utc) + timedelta(minutes=6)).isoformat()
@@ -399,15 +360,7 @@ def test_relay_mailbox_never_sees_plaintext(client) -> None:
 
     bob_priv = ed25519.Ed25519PrivateKey.generate()
     bob_pub = bob_priv.public_key().public_bytes_raw().hex()
-    client.post(
-        "/directory/register",
-        json={
-            "username": "bob",
-            "public_key": bob_pub,
-            "x25519_public_key": "x25519-bob",
-            "endpoint": "https://bob.kin.dev",
-        },
-    )
+    client.post("/directory/register", json=registration_payload(bob_priv, "bob"))
 
     sensitive_objective = "Confidential financial budget review and salary negotiation"
     opaque_ciphertext = "a1b2c3d4e5f67890deadbeefcafe1234567890abcdef"
