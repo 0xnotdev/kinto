@@ -20,6 +20,9 @@ from kin.agent_registry.loader import load_card_file
 from kin.agent_registry.registry import scan_local_cards
 from kin.cli import open_profile_db
 from kin.network.config import resolve_network_config
+from kin.onboarding.agents import create_embedded_agent
+from kin.onboarding.invites import KinInvite, create_invite, parse_invite
+from kin.onboarding.providers import connect_provider
 from kin.identity.fingerprint import compute_fingerprint
 from kin.identity.keys import derive_key_pair, derive_x25519_key_pair, generate_recovery_phrase
 from kin.identity.setup import verify_phrase_confirmation
@@ -48,7 +51,6 @@ class FirstFlightController:
         "agent",
         "relay",
         "pairing",
-        "demo",
         "guided_dispatch",
         "complete",
     ]
@@ -123,8 +125,6 @@ class FirstFlightController:
             return "relay"
         if not durable["has_contacts"] and not progress.get("pairing_skipped", False):
             return "pairing"
-        if not progress.get("demo_completed", False) and not progress.get("demo_skipped", False):
-            return "demo"
         if not progress.get("guided_dispatch_shown", False):
             return "guided_dispatch"
 
@@ -135,6 +135,73 @@ class FirstFlightController:
         phrase = generate_recovery_phrase()
         word_indices = sorted(random.sample(range(12), 2))
         return phrase, word_indices
+
+    def check_username_available(self, username: str, client: Optional[httpx.Client] = None) -> Optional[RecoverableError]:
+        """Check the product directory before generating recovery material."""
+        if not username or len(username) > 64 or not all(c.isalnum() or c in "_-" for c in username):
+            return RecoverableError("Username is invalid.", "Identity creation has not started.", "No keys were generated.", "Use letters, numbers, hyphens, or underscores.")
+        try:
+            response = (client or httpx.Client(timeout=5.0)).get(f"{self.relay_url}/directory/lookup/{username}")
+            if response.status_code == 200:
+                return RecoverableError("That username is already in use.", "Identity creation has not started.", "No keys were generated.", "Choose a different KIN username.")
+            if response.status_code != 404:
+                response.raise_for_status()
+            return None
+        except httpx.HTTPError as exc:
+            return RecoverableError("KIN Network could not check that username.", "Identity creation is paused.", "No keys were generated.", "Check the Network status and retry.", str(exc))
+
+    def connect_ai(self, provider: str, model: str, api_key: str, name: str, description: str) -> Optional[RecoverableError]:
+        """Connect a provider and create a real safe embedded agent card."""
+        try:
+            preset = connect_provider(self.profile_name, provider, None if api_key == "-" else api_key)
+            create_embedded_agent(
+                profile=self.profile_name,
+                profile_dir=self.profile_dir,
+                name=name,
+                description=description,
+                provider=preset.identifier,
+                model=model or preset.default_model,
+            )
+            return None
+        except Exception as exc:
+            return RecoverableError(
+                "KIN could not connect this AI.", "No usable agent was created.",
+                "Existing credentials and agents are unchanged.", "Check provider, model, and credential, then retry.", str(exc)
+            )
+
+    def create_pairing_invite(self) -> str:
+        conn = self._ensure_db()
+        try:
+            row = conn.execute("SELECT username, public_key FROM identity LIMIT 1").fetchone()
+            if not row:
+                raise ValueError("Create an identity before inviting someone.")
+            from cryptography.hazmat.primitives.asymmetric import x25519
+            x_private = x25519.X25519PrivateKey.from_private_bytes(load_x25519_private_key(self.profile_name))
+            return create_invite(KinInvite(row[0], row[1], x_private.public_key().public_bytes_raw().hex()))
+        finally:
+            conn.close()
+
+    def prepare_invite_pairing(self, invite_code: str) -> Tuple[Optional[Dict[str, str]], Optional[str], Optional[RecoverableError]]:
+        """Parse an invite without writing trust; only confirmation may persist it."""
+        try:
+            invite = parse_invite(invite_code)
+            conn = self._ensure_db()
+            try:
+                own = conn.execute("SELECT public_key FROM identity LIMIT 1").fetchone()
+            finally:
+                conn.close()
+            if not own:
+                raise ValueError("Create an identity before accepting an invite.")
+            fingerprint = compute_fingerprint(bytes.fromhex(own[0]), bytes.fromhex(invite.public_key))
+            return {
+                "username": invite.username, "public_key": invite.public_key,
+                "x25519_public_key": invite.x25519_public_key, "endpoint": "",
+            }, fingerprint, None
+        except Exception as exc:
+            return None, None, RecoverableError(
+                "This invite could not be opened.", "No trust was created.",
+                "Identity and contacts are unchanged.", "Ask for a new KIN invite and retry.", str(exc)
+            )
 
     def confirm_identity_creation(
         self,
