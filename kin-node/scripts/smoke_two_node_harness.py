@@ -10,6 +10,7 @@ import re
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -443,8 +444,6 @@ class TwoNodeSmokeHarness:
                 "127.0.0.1",
                 "--port",
                 str(port),
-                "--public-endpoint",
-                f"http://127.0.0.1:{port}",
                 "--no-fetch",
             ],
             env=environment,
@@ -527,6 +526,12 @@ class TwoNodeSmokeHarness:
                     f"STDOUT:\n{stdout.decode(errors='replace')}\n"
                     f"STDERR:\n{stderr.decode(errors='replace')}"
                 )
+        # The legacy direct-socket gate uses local test routing without ever
+        # advertising loopback as an Internet-reachable directory endpoint.
+        with sqlite3.connect(self.alice_profile_dir / "kin.db") as conn:
+            conn.execute("UPDATE contacts SET endpoint = ? WHERE username = 'bob'", (f"http://127.0.0.1:{self.bob_port}",))
+        with sqlite3.connect(self.bob_profile_dir / "kin.db") as conn:
+            conn.execute("UPDATE contacts SET endpoint = ? WHERE username = 'alice'", (f"http://127.0.0.1:{self.alice_port}",))
 
     @staticmethod
     def _start_pair(
