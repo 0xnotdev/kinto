@@ -6,6 +6,7 @@ to render the resumable First Flight onboarding experience.
 Spec authority: KIN-V1.1-TUI-SYSTEM.md §14.6
 """
 
+import os
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 from rich.console import RenderableType
@@ -72,6 +73,8 @@ class FirstFlightWizardWidget(LifecycleWidgetMixin, Static):
         self.active_phrase: Optional[str] = None
         self.verification_indices: List[int] = []
         self.toast_message: Optional[str] = None
+        # A validated kin:// URI is process-local only; opening it never writes trust.
+        self.pending_invite = os.environ.pop("KIN_PENDING_INVITE", "")
 
     def advance_step(self, next_step: str) -> None:
         """Advance wizard to specified step and clear errors."""
@@ -183,7 +186,7 @@ class FirstFlightWizardWidget(LifecycleWidgetMixin, Static):
                 f"Ask them whether these exact words match:\n\n{fingerprint.replace('-', ' · ')}\n\nThe invite itself does not establish trust.",
                 "They match",
             )
-        self._prompt("Enter KIN invite", [("invite", "Invite", False, "")], opened)
+        self._prompt("Enter KIN invite", [("invite", "Invite", False, self.pending_invite)], opened)
 
     def _show_invite(self) -> None:
         invite = self.controller.create_pairing_invite()

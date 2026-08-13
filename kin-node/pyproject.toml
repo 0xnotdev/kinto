@@ -32,6 +32,7 @@ dev = [
     "pytest-asyncio==1.4.0",
     "pytest-textual-snapshot==1.1.0",
 ]
+product = ["pyinstaller==6.16.0"]
 
 [project.scripts]
 kin = "kin.cli:app"
