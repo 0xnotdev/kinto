@@ -25,9 +25,10 @@ from kin.identity.setup import setup_new_identity, verify_phrase_confirmation
 from kin.identity.keys import derive_key_pair, derive_x25519_key_pair
 from kin.identity.fingerprint import compute_fingerprint
 from kin.storage.db import get_connection, create_schema, get_setting, set_setting
+from kin.network.config import normalize_public_endpoint, resolve_network_config
 from kin.version import KIN_VERSION, V11_PROTOCOL_VERSION
 
-DEFAULT_RELAY_URL = "http://localhost:8000"
+DEFAULT_RELAY_URL = "http://localhost:8000"  # compatibility export; resolver is authoritative
 DEFAULT_ENDPOINT = "http://127.0.0.1:8321"
 PROTOCOL_VERSION = V11_PROTOCOL_VERSION
 
@@ -67,9 +68,25 @@ def get_profile_dir(profile_name: str) -> Path:
     return base_dir
 
 
-def get_relay_url() -> str:
+def get_relay_url(conn: sqlite3.Connection | None = None, explicit: str | None = None) -> str:
     """Return the configured relay URL, normalized for safe URL composition."""
-    return os.environ.get("KIN_RELAY_URL", DEFAULT_RELAY_URL).rstrip("/")
+    profile_override = get_setting(conn, "relay_url_override") if conn is not None else None
+    config = resolve_network_config(explicit_relay_url=explicit, profile_relay_override=profile_override)
+    if config.relay_url is None:
+        raise typer.BadParameter("KIN Network is offline and has no relay configured.")
+    return config.relay_url
+
+
+def get_profile_relay_url(profile_dir: Path, explicit: str | None = None) -> str:
+    """Resolve a profile's advanced override without leaking SQLite into callers."""
+    db_path = profile_dir / "kin.db"
+    if not db_path.exists():
+        return get_relay_url(explicit=explicit)
+    conn = open_profile_db(db_path)
+    try:
+        return get_relay_url(conn, explicit)
+    finally:
+        conn.close()
 
 
 def register_identity_endpoint(conn, profile_name: str, endpoint: str) -> None:
@@ -83,12 +100,15 @@ def register_identity_endpoint(conn, profile_name: str, endpoint: str) -> None:
 
     x_public = x25519.X25519PrivateKey.from_private_bytes(x_private).public_key().public_bytes_raw().hex()
     response = httpx.post(
-        f"{get_relay_url()}/directory/register",
+        f"{get_relay_url(conn)}/directory/register",
         json={"username": username, "public_key": public_key, "x25519_public_key": x_public, "endpoint": endpoint},
         timeout=15,
     )
     response.raise_for_status()
-    set_setting(conn, "public_endpoint", endpoint.rstrip("/"))
+    publishable = normalize_public_endpoint(endpoint)
+    if publishable is None:
+        raise typer.BadParameter("A public endpoint must be a remotely reachable HTTPS URL.")
+    set_setting(conn, "public_endpoint", publishable)
 
 
 def refresh_contact_endpoint(conn, username: str) -> tuple[str, str, str]:
@@ -99,7 +119,7 @@ def refresh_contact_endpoint(conn, username: str) -> tuple[str, str, str]:
     ).fetchone()
     if local is None:
         raise typer.BadParameter(f"Contact '{username}' is not verified. Run 'kin pair {username}' first.")
-    response = httpx.get(f"{get_relay_url()}/directory/lookup/{username}", timeout=2)
+    response = httpx.get(f"{get_relay_url(conn)}/directory/lookup/{username}", timeout=2)
     if response.status_code == 404:
         raise typer.BadParameter(f"Contact '{username}' no longer exists in the directory.")
     response.raise_for_status()
@@ -108,7 +128,7 @@ def refresh_contact_endpoint(conn, username: str) -> tuple[str, str, str]:
         raise typer.BadParameter(
             f"Security alert: '{username}' now presents a different identity key. Pair again only after out-of-band verification."
         )
-    endpoint = remote["endpoint"].rstrip("/")
+    endpoint = (remote.get("endpoint") or "").rstrip("/")
     conn.execute("UPDATE contacts SET endpoint = ? WHERE username = ?", (endpoint, username))
     conn.commit()
     return endpoint, local[0], local[1]
@@ -226,7 +246,7 @@ def pair(
     profile_dir.mkdir(parents=True, exist_ok=True)
     db_path = profile_dir / "kin.db"
 
-    relay_url = get_relay_url()
+    relay_url = get_profile_relay_url(profile_dir)
 
     if code is not None:
         # ----------------------------------------------------
@@ -423,7 +443,7 @@ def pair(
             "username": username,
             "public_key": public_key.hex(),
             "x25519_public_key": x25519_pub.hex(),
-            "endpoint": os.environ.get("KIN_PUBLIC_ENDPOINT", DEFAULT_ENDPOINT).rstrip("/"),
+            "endpoint": normalize_public_endpoint(os.environ.get("KIN_PUBLIC_ENDPOINT")) or "",
         }
 
         try:
@@ -496,14 +516,14 @@ def initialize(
                 f"Identity already initialized for username '{existing[0]}'."
             )
         try:
-            lookup = httpx.get(f"{get_relay_url()}/directory/lookup/{username}", timeout=15)
+            lookup = httpx.get(f"{get_relay_url(conn)}/directory/lookup/{username}", timeout=15)
             if lookup.status_code == 200:
                 raise typer.BadParameter(f"Username '{username}' is already taken.")
             if lookup.status_code != 404:
                 lookup.raise_for_status()
-            endpoint = os.environ.get("KIN_PUBLIC_ENDPOINT", DEFAULT_ENDPOINT).rstrip("/")
+            endpoint = normalize_public_endpoint(os.environ.get("KIN_PUBLIC_ENDPOINT")) or ""
             registration = httpx.post(
-                f"{get_relay_url()}/directory/register",
+                f"{get_relay_url(conn)}/directory/register",
                 json={
                     "username": username,
                     "public_key": public_key.hex(),
@@ -743,7 +763,7 @@ def ask(
                 raise typer.Exit(code=1)
 
             # POST to relay
-            relay_url = get_relay_url()
+            relay_url = get_relay_url(conn)
             relay_mailbox_url = f"{relay_url}/relay/mailbox/{contact}"
             relay_payload = {
                 "sender_username": own_username,
@@ -1008,7 +1028,7 @@ def respond(
                 raise typer.Exit(code=1)
 
             # POST to relay
-            relay_url = os.environ.get("KIN_RELAY_URL", "http://localhost:8000").rstrip("/")
+            relay_url = get_relay_url(conn)
             relay_mailbox_url = f"{relay_url}/relay/mailbox/{contact_username}"
             relay_payload = {
                 "sender_username": own_username,
@@ -1082,7 +1102,7 @@ def fetch(ctx: typer.Context) -> None:
             typer.echo(f"Error loading private keys from keychain: {e}", err=True)
             raise typer.Exit(code=1)
 
-        relay_url = os.environ.get("KIN_RELAY_URL", "http://localhost:8000").rstrip("/")
+        relay_url = get_relay_url(conn)
         inbox_url = f"{relay_url}/relay/inbox"
         
         ts = datetime.now(timezone.utc).isoformat()
@@ -1309,8 +1329,7 @@ def serve(
             register_identity_endpoint(conn, profile_name, public_endpoint)
             if not json_output:
                 typer.echo(f"Published endpoint: {public_endpoint}")
-        elif get_setting(conn, "public_endpoint") is None:
-            set_setting(conn, "public_endpoint", f"http://{host}:{port}")
+        # A loopback listener is local process state, never a peer-reachable endpoint.
     except Exception:
         if tunnel_process is not None:
             tunnel_process.terminate()
@@ -1430,7 +1449,7 @@ def doctor(
     report = run_doctor(
         ctx.obj["profile_name"],
         ctx.obj["profile_dir"],
-        get_relay_url(),
+        get_profile_relay_url(ctx.obj["profile_dir"]),
     )
     if json_output:
         typer.echo(json.dumps(report, indent=2, sort_keys=True))
@@ -1615,7 +1634,7 @@ def restore(
     if username is None:
         username = typer.prompt("Enter the username registered to this identity")
     try:
-        lookup = httpx.get(f"{get_relay_url()}/directory/lookup/{username}", timeout=15)
+        lookup = httpx.get(f"{get_profile_relay_url(profile_dir)}/directory/lookup/{username}", timeout=15)
         if lookup.status_code == 404:
             raise typer.BadParameter("That username is not registered in the KIN directory.")
         lookup.raise_for_status()

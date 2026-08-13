@@ -6,7 +6,6 @@ kin.identity, kin.agent_registry, kin.storage, and SQLite profile DBs.
 Spec authority: KIN-V1.1-TUI-SYSTEM.md §14.6
 """
 
-import os
 import random
 import shutil
 import sqlite3
@@ -19,7 +18,8 @@ from cryptography.hazmat.primitives.asymmetric import ed25519
 
 from kin.agent_registry.loader import load_card_file
 from kin.agent_registry.registry import scan_local_cards
-from kin.cli import DEFAULT_ENDPOINT, DEFAULT_RELAY_URL, open_profile_db
+from kin.cli import open_profile_db
+from kin.network.config import resolve_network_config
 from kin.identity.fingerprint import compute_fingerprint
 from kin.identity.keys import derive_key_pair, derive_x25519_key_pair, generate_recovery_phrase
 from kin.identity.setup import verify_phrase_confirmation
@@ -58,7 +58,7 @@ class FirstFlightController:
         self.profile_dir = profile_dir or (Path.home() / ".kin" / "profiles" / profile_name)
         self.profile_dir.mkdir(parents=True, exist_ok=True)
         self.db_path = self.profile_dir / "kin.db"
-        self.relay_url = os.environ.get("KIN_RELAY_URL", DEFAULT_RELAY_URL)
+        self.relay_url = resolve_network_config().relay_url
 
     def _ensure_db(self) -> sqlite3.Connection:
         conn = open_profile_db(self.db_path)
@@ -271,7 +271,7 @@ class FirstFlightController:
             data = resp.json()
             contact_pubkey_hex = data["public_key"]
             contact_x25519_hex = data["x25519_public_key"]
-            contact_endpoint = data.get("endpoint", "http://127.0.0.1:8321")
+            contact_endpoint = data.get("endpoint") or ""
         except Exception as exc:
             return None, None, RecoverableError(
                 what_happened=f"Error connecting to relay directory: {exc}",

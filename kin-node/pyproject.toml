@@ -40,6 +40,9 @@ kin-tui = "kin.tui.__main__:main"
 [tool.setuptools.packages.find]
 include = ["kin*"]
 
+[tool.setuptools.package-data]
+kin = ["product_defaults.json"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = [

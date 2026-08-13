@@ -3,13 +3,14 @@
 import asyncio
 from contextlib import asynccontextmanager, suppress
 import logging
-import os
 
 from cryptography.hazmat.primitives.asymmetric import ed25519
 from fastapi import FastAPI
 import httpx
 
-from kin.cli import DEFAULT_RELAY_URL, open_profile_db
+from kin.cli import open_profile_db
+from kin.network.config import resolve_network_config
+from kin.storage.db import get_setting
 from kin.identity.storage import get_or_create_vault_key, load_private_key, load_x25519_private_key
 from kin.node.routes import router
 from kin.transport.v11 import poll_relay_and_process, retry_outbound_queue
@@ -34,7 +35,11 @@ def _synchronize_once(app: FastAPI) -> None:
         owner_key = ed25519.Ed25519PrivateKey.from_private_bytes(load_private_key(profile_name))
         owner_x25519 = load_x25519_private_key(profile_name)
         vault_key = get_or_create_vault_key(profile_name)
-        relay_url = os.environ.get("KIN_RELAY_URL", DEFAULT_RELAY_URL).rstrip("/")
+        relay_url = resolve_network_config(
+            profile_relay_override=get_setting(conn, "relay_url_override")
+        ).relay_url
+        if relay_url is None:
+            return
 
         def get_public_key(peer_username: str):
             if peer_username == username:

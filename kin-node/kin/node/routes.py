@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import sqlite3
 import json
-import os
 import uuid
 from pathlib import Path
 from datetime import datetime, timezone
@@ -21,6 +20,7 @@ from kin.identity.keys import encrypt_for_recipient, sign_message, verify_signat
 from kin.identity.storage import SecretNotFoundError, load_private_key, load_x25519_private_key
 from kin.agent_backend.base import AgentBackendRequest
 from kin.version import V11_PROTOCOL_VERSION
+from kin.network.config import resolve_network_config
 
 router = APIRouter()
 
@@ -90,7 +90,7 @@ async def auto_relay_information_response(
             )
             async with httpx.AsyncClient(timeout=15) as client:
                 response = await client.post(
-                    f"{os.environ.get('KIN_RELAY_URL', 'http://localhost:8000').rstrip('/')}/relay/mailbox/{contact_username}",
+                    f"{resolve_network_config(profile_relay_override=get_setting(conn, 'relay_url_override')).relay_url}/relay/mailbox/{contact_username}",
                     json={"sender_username": own_username, "encrypted_blob": encrypted.hex()},
                 )
                 response.raise_for_status()
@@ -143,7 +143,7 @@ async def get_agent_card(conn: sqlite3.Connection = Depends(get_db)) -> JSONResp
             "name": username,
             "username": username,
             "public_key": public_key,
-            "endpoint": get_setting(conn, "public_endpoint", "http://127.0.0.1:8321"),
+            "endpoint": get_setting(conn, "public_endpoint", "") or "",
             "capabilities": ["info_request", "negotiation"],
             "protocol_version": protocol_version or PROTOCOL_VERSION,
         },
