@@ -86,6 +86,7 @@ class FirstFlightController:
         has_identity = False
         has_contacts = False
         contact_count = 0
+        session_count = 0
 
         try:
             cursor = conn.cursor()
@@ -106,6 +107,8 @@ class FirstFlightController:
             # Check agents table in SQLite DB
             cursor.execute("SELECT COUNT(*) FROM agents")
             db_agent_count = cursor.fetchone()[0]
+            cursor.execute("SELECT COUNT(*) FROM sessions")
+            session_count = cursor.fetchone()[0]
         finally:
             conn.close()
 
@@ -122,6 +125,7 @@ class FirstFlightController:
             "agent_count": total_agent_count,
             "has_contacts": has_contacts,
             "contact_count": contact_count,
+            "session_count": session_count,
         }
 
     def determine_start_step(self, prefs: UiStatePreferences) -> str:
@@ -137,7 +141,7 @@ class FirstFlightController:
             return "relay"
         if not durable["has_contacts"] and not progress.get("pairing_skipped", False):
             return "pairing"
-        if not progress.get("guided_dispatch_shown", False):
+        if durable.get("session_count", 0) == 0 and not progress.get("collaboration_deferred", False):
             return "guided_dispatch"
 
         return "complete"

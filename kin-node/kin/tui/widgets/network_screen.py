@@ -66,6 +66,17 @@ class NetworkScreenWidget(LifecycleWidgetMixin, Static):
 
     def on_key(self, event: Key) -> None:
         key = event.key.lower()
+        if self.lifecycle_state == WidgetLifecycleState.RECOVERABLE_ERROR:
+            if key in {"c", "escape"}:
+                self.recoverable_error = None
+                self.set_lifecycle_state(WidgetLifecycleState.NORMAL)
+                self.refresh()
+                event.stop()
+                return
+            if key == "r":
+                self.recoverable_error = None
+                self.set_lifecycle_state(WidgetLifecycleState.NORMAL)
+                key = "a"
         if key not in {"i", "a"}:
             return
         from kin.tui.first_flight import FirstFlightController
@@ -114,6 +125,18 @@ class NetworkScreenWidget(LifecycleWidgetMixin, Static):
         if self.lifecycle_state == WidgetLifecycleState.LOADING:
             return Panel("[dim]Loading Trusted Contacts...[/dim]", title="Network", border_style="cyan")
 
+        if self.lifecycle_state == WidgetLifecycleState.RECOVERABLE_ERROR and self.recoverable_error:
+            error = self.recoverable_error
+            return Panel(
+                f"[bold {err}]{redact_ui_text(error.what_happened)}[/bold {err}]\n\n"
+                f"Impact: {redact_ui_text(error.impact)}\n"
+                f"Preserved: {redact_ui_text(error.preserved)}\n\n"
+                f"Next: {redact_ui_text(error.next_action)}\n\n"
+                f"[bold {accent}][R] Retry[/bold {accent}]  [bold {accent}][C] Cancel[/bold {accent}]",
+                title="Network needs your attention",
+                border_style="red",
+            )
+
         contacts = self.get_contacts()
 
         # Unpaired State (§14.6 Phase D2.3)
@@ -136,7 +159,7 @@ class NetworkScreenWidget(LifecycleWidgetMixin, Static):
         table.add_column("Trust", style=accent)
         table.add_column("Verification words", style=f"bold {warn}")
         table.add_column("Network", style=hl)
-        table.add_column("Agents", style=f"bold {ok}")
+        table.add_column("Card sync", style=f"bold {ok}")
 
         for c in contacts:
             recency = get_peer_capabilities_recency(self.profile_dir, c.username)

@@ -159,9 +159,9 @@ def test_first_flight_empty_profile_walkthrough(tmp_path: Path):
     durable_after_pair = controller.check_durable_state()
     assert durable_after_pair["has_contacts"] is True
 
-    # Step 5: Demo Mode & Guided Dispatch Progress
+    # Step 5: Setup may be explicitly deferred, but opening the guide alone is not collaboration.
     prefs = controller.mark_progress("demo_completed", True)
-    prefs = controller.mark_progress("guided_dispatch_shown", True)
+    prefs = controller.mark_progress("collaboration_deferred", True)
 
     # Final step MUST be complete
     assert controller.determine_start_step(prefs) == "complete"
@@ -448,6 +448,50 @@ def test_first_flight_skip_and_return(tmp_path: Path):
     assert controller.determine_start_step(prefs) == "pairing"
 
 
+def test_first_collaboration_progress_requires_real_session_or_explicit_deferral(tmp_path: Path):
+    prof_dir = tmp_path / "profiles" / "collab_progress"
+    controller = FirstFlightController("collab_progress", prof_dir)
+    conn = controller._ensure_db()
+    try:
+        conn.execute(
+            "INSERT INTO identity (username, public_key, keychain_ref, protocol_version) VALUES (?, ?, ?, ?)",
+            ("owner", "11" * 32, "keychain", "1.1"),
+        )
+        conn.execute(
+            "INSERT INTO agents (agent_id, name, adapter_type, local_card_json, published_card_json, enabled, availability, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, 1, 'ready', ?, ?)",
+            ("agent", "Agent", "embedded", "{}", "{}", "2026-08-13T00:00:00Z", "2026-08-13T00:00:00Z"),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setattr("kin.tui.first_flight.load_private_key", lambda profile: b"x" * 32)
+    try:
+        prefs = controller.mark_progress("relay_checked", True)
+        prefs = controller.mark_progress("pairing_skipped", True)
+        assert controller.determine_start_step(prefs) == "guided_dispatch"
+        prefs = controller.mark_progress("collaboration_deferred", True)
+        assert controller.determine_start_step(prefs) == "complete"
+    finally:
+        monkeypatch.undo()
+
+
+def test_real_session_completes_first_collaboration_without_optimistic_flag(tmp_path: Path):
+    prof_dir = tmp_path / "profiles" / "real_collab"
+    controller = FirstFlightController("real_collab", prof_dir)
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setattr(controller, "check_durable_state", lambda: {
+        "has_identity": True, "has_agents": True, "has_contacts": True,
+        "session_count": 1, "agent_count": 1, "contact_count": 1,
+    })
+    try:
+        prefs = UiStatePreferences(first_flight_progress={"relay_checked": True})
+        assert controller.determine_start_step(prefs) == "complete"
+    finally:
+        monkeypatch.undo()
+
+
 def test_first_flight_persistence_zero_secrets_leakage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """6. Assert ui-state.json contains ZERO secret material after First Flight using contains_secrets_or_paths (§14.6)."""
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -469,7 +513,7 @@ def test_first_flight_persistence_zero_secrets_leakage(tmp_path: Path, monkeypat
     # Mark all progress steps
     controller.mark_progress("relay_checked", True)
     controller.mark_progress("demo_completed", True)
-    controller.mark_progress("guided_dispatch_shown", True)
+    controller.mark_progress("collaboration_deferred", True)
 
     # Read ui-state.json raw text
     ui_state_file = prof_dir / "ui-state.json"
@@ -529,7 +573,7 @@ async def test_production_launcher_first_flight_is_keyboard_reachable_and_comple
         await pilot.press("n")
         assert wizard.current_step == "relay"
 
-        await pilot.press("s", "s", "f")
+        await pilot.press("s", "s", "l")
         assert wizard.current_step == "complete"
         await pilot.press("enter")
         await pilot.pause()

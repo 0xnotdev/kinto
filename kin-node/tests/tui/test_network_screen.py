@@ -16,6 +16,8 @@ from kin.schemas import AgentAvailability, AgentCapabilities, PublishedAgentCard
 from kin.storage.db import create_schema
 from kin.tui.state import ContactSummary
 from kin.tui.widgets.network_screen import NetworkScreenWidget
+from kin.tui.state import RecoverableError
+from kin.tui.widgets.lifecycle import WidgetLifecycleState
 
 
 def render_widget_to_text(widget: NetworkScreenWidget, width: int = 160) -> str:
@@ -150,3 +152,24 @@ def test_network_screen_stale_card_count_alert_navigation_signal(tmp_path: Path)
     rendered = render_widget_to_text(screen)
 
     assert "1 card(s) need review" in rendered
+    assert "Card sync" in rendered
+    assert "Agents" not in rendered
+
+
+def test_malformed_invite_renders_actionable_retry_and_cancel_without_trust(tmp_path: Path):
+    screen = NetworkScreenWidget(profile_name="owner", profile_dir=tmp_path, contacts=[])
+    screen.recoverable_error = RecoverableError(
+        what_happened="That invite is invalid or has been modified.",
+        impact="No contact was added.",
+        preserved="Existing trusted contacts are unchanged.",
+        next_action="Ask for a fresh invite and retry, or cancel.",
+    )
+    screen.set_lifecycle_state(WidgetLifecycleState.RECOVERABLE_ERROR)
+
+    rendered = render_widget_to_text(screen)
+
+    assert "invalid or has been modified" in rendered
+    assert "No contact was added" in rendered
+    assert "[R] Retry" in rendered
+    assert "[C] Cancel" in rendered
+    assert screen.get_contacts() == []

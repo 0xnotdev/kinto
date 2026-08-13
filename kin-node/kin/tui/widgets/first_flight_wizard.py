@@ -43,7 +43,7 @@ class FirstFlightWizardWidget(LifecycleWidgetMixin, Static):
         "agent": "2. Connect Your AI",
         "relay": "3. Start KIN Network",
         "pairing": "4. Connect a Person",
-        "guided_dispatch": "5. First Collaboration",
+        "guided_dispatch": "5. Collaborate",
         "complete": "KIN is ready",
     }
 
@@ -231,8 +231,11 @@ class FirstFlightWizardWidget(LifecycleWidgetMixin, Static):
         elif self.current_step == "pairing" and key == "s":
             self.prefs = self.controller.mark_progress("pairing_skipped", True)
             self.advance_step("guided_dispatch")
-        elif self.current_step == "guided_dispatch" and key == "f":
-            self.prefs = self.controller.mark_progress("guided_dispatch_shown", True)
+        elif self.current_step == "guided_dispatch" and key == "d":
+            self.app.pop_screen()
+            self.app.action_open_dispatch()
+        elif self.current_step == "guided_dispatch" and key == "l":
+            self.prefs = self.controller.mark_progress("collaboration_deferred", True)
             self.advance_step("complete")
         elif self.current_step == "complete" and key == "enter" and self.on_complete_callback:
             self.on_complete_callback()
@@ -296,10 +299,15 @@ class FirstFlightWizardWidget(LifecycleWidgetMixin, Static):
             content.append("Press [I] to Invite someone, [A] to Add someone, or [S] to do this later.\n")
 
         elif self.current_step == "guided_dispatch":
-            content.append("Your agent and KIN Network are ready.\n")
-            content.append("Press d from Home to create a real Dispatch through the existing Session Arena.\n")
+            durable = self.controller.check_durable_state()
+            if durable["has_contacts"]:
+                content.append("Your agent and trusted contact are ready.\n")
+                content.append("Press [D] to open the existing Dispatch flow and create a real collaboration.\n")
+            else:
+                content.append("Setup is ready. You chose to connect a person later.\n")
+                content.append("Invite and verify a contact from Network before collaborating.\n")
             content.append("Consequential actions will always return to you for approval.\n\n")
-            content.append("Press [F] to finish setup.\n")
+            content.append("Press [L] to finish setup and collaborate later.\n")
 
         elif self.current_step == "complete":
             content.append("Your KIN is ready for secure collaboration.\n\n", style="bold green")

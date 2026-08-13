@@ -579,6 +579,8 @@ class KinApp(App[None]):
                 color_depth=self.prefs.color_depth,
                 ascii_fallback=self.prefs.ascii_fallback,
                 reduced_motion=self.prefs.reduced_motion,
+                profile_name=self.profile_name,
+                profile_dir=self.profile_dir,
             )
         )
 

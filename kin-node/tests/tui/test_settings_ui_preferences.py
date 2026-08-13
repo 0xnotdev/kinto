@@ -6,7 +6,15 @@ Spec authority: KIN-V1.1-TUI-SYSTEM.md §14.9
 """
 
 import pytest
-from kin.tui.widgets.settings_screen import SettingsModal, SettingsScreenWidget
+from types import SimpleNamespace
+from kin.cli import open_profile_db
+from kin.storage.db import create_schema
+from kin.tui.widgets.settings_screen import (
+    SettingsModal,
+    SettingsScreenWidget,
+    collect_product_settings_state,
+    format_product_settings_state,
+)
 
 
 @pytest.mark.asyncio
@@ -65,3 +73,45 @@ async def test_settings_modal_is_reachable_from_global_f2_binding(build_tui_app,
         assert app.screen.current_theme == app.requested_theme
         await pilot.press("escape")
         assert len(app.screen_stack) == 1
+
+
+def test_settings_product_state_is_correct_useful_and_redacted(tmp_path, monkeypatch):
+    profile_dir = tmp_path / "sensitive-owner-path" / "profiles" / "owner"
+    profile_dir.mkdir(parents=True)
+    conn = open_profile_db(profile_dir / "kin.db")
+    create_schema(conn)
+    conn.execute(
+        "INSERT INTO identity (username, public_key, keychain_ref, protocol_version) VALUES (?, ?, ?, ?)",
+        ("owner", "ab" * 32, "do-not-render", "1.1"),
+    )
+    for agent_id, availability in (("ready", "ready"), ("offline", "offline")):
+        conn.execute(
+            "INSERT INTO agents (agent_id, name, adapter_type, enabled, availability, created_at, updated_at) "
+            "VALUES (?, ?, 'embedded', 1, ?, 'now', 'now')",
+            (agent_id, agent_id.title(), availability),
+        )
+    conn.execute(
+        "INSERT INTO contacts (username, public_key, x25519_public_key, fingerprint_verified_at) VALUES (?, ?, ?, ?)",
+        ("peer", "cd" * 32, "ef" * 32, "now"),
+    )
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr("kin.onboarding.providers.provider_connected", lambda profile, provider: provider == "openai")
+    monkeypatch.setattr("kin.identity.storage.credential_backend_status", lambda: (True, "Windows Credential Manager"))
+    runtime = SimpleNamespace(
+        running=True, relay_connected=True, pending_outbound_count=3,
+        public_direct_endpoint_present=False,
+    )
+
+    state = collect_product_settings_state("owner", profile_dir, runtime=runtime)
+    text = format_product_settings_state(state)
+
+    assert state["identity_status"] == "Configured"
+    assert state["agent_count"] == 2 and state["ready_agent_count"] == 1
+    assert state["providers"] == ["OpenAI"]
+    assert state["contact_count"] == 1
+    assert state["pending_outbound_count"] == 3
+    assert "Windows Credential Manager" in text
+    assert str(profile_dir) not in text
+    assert "do-not-render" not in text
+    assert "abababab" not in text and "efefefef" not in text

@@ -53,6 +53,21 @@ def get_private_key_service(profile: str) -> str:
     return f"kin-{profile}-private-key"
 
 
+def credential_backend_status() -> tuple[bool, str]:
+    """Return a safe, non-secret description of the active credential backend."""
+    backend = keyring.get_keyring()
+    if getattr(backend, "KIN_TEST_BACKEND", False) is True:
+        return True, "Test credential backend"
+    names = {
+        "keyring.backends.Windows.WinVaultKeyring": "Windows Credential Manager",
+        "keyring.backends.macOS.Keychain": "macOS Keychain",
+        "keyring.backends.SecretService.Keyring": "Secret Service",
+        "keyring.backends.kwallet.DBusKeyring": "KWallet",
+    }
+    fqcn = f"{backend.__class__.__module__}.{backend.__class__.__name__}"
+    return (fqcn in names, names.get(fqcn, "Secure credential backend unavailable"))
+
+
 def get_x25519_private_key_service(profile: str) -> str:
     """Return the service name for storing the X25519 private key of a profile."""
     return f"kin-{profile}-x25519-private-key"
