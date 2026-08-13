@@ -1683,6 +1683,33 @@ def poll_relay_and_process(
             dec_bytes = decrypt_from_sender(my_x25519_privkey, sender_x255, cipher_bytes)
             env_dict = json.loads(dec_bytes.decode("utf-8"))
 
+            if isinstance(env_dict, dict) and env_dict.get("control_schema") == "kin.card-sync/1":
+                from kin.agent_registry.card_sync import process_card_sync_control
+
+                processed = process_card_sync_control(
+                    conn,
+                    env_dict,
+                    routed_sender=sender_un,
+                    owner_username=my_username,
+                    owner_private_key=my_private_key,
+                    owner_x25519_private_key=my_x25519_privkey,
+                    relay_url=relay_url,
+                    http_client=client,
+                )
+                if processed:
+                    ack_body = json.dumps({"message_ids": [msg_id]}, separators=(",", ":"))
+                    ack_headers = _relay_auth_headers(
+                        my_username, my_private_key, now=now, acknowledgement_body=ack_body
+                    )
+                    ack_response = client.post(
+                        f"{relay_url.rstrip('/')}/relay/inbox/ack",
+                        content=ack_body,
+                        headers={"Content-Type": "application/json", **ack_headers},
+                    )
+                    if ack_response.status_code == 200:
+                        processed_count += 1
+                continue
+
             ack = ingest_envelope(conn, vault_key, env_dict, get_public_key_fn=get_public_key_fn, now=now)
             # GAP V: check_sequence_conflict resolves duplicate sequence numbers to status="delivered" upstream
             if ack.status in ("delivered", "queued"):
@@ -1717,25 +1744,42 @@ def sync_peer_cards(
     my_username: str,
     my_private_key: ed25519.Ed25519PrivateKey,
     peer_username: str,
-    peer_endpoint: str,
+    peer_endpoint: str | None,
     http_client: httpx.Client | None = None,
     now: datetime.datetime | None = None,
+    my_x25519_private_key: bytes | None = None,
+    relay_url: str | None = None,
 ) -> dict[str, Any]:
     """Fetch peer agent cards from endpoint or fall back to cached cards with provenance disclosure."""
     client = http_client or httpx.Client(timeout=10.0)
     auth_headers = create_signed_auth_headers(my_username, my_private_key, now=now)
 
-    try:
-        resp = client.get(f"{peer_endpoint.rstrip('/')}/v1.1/agents/cards", headers=auth_headers)
-        if resp.status_code == 200:
-            data = resp.json()
-            cards = data.get("cards", [])
-            for c in cards:
-                card_obj = PublishedAgentCard.model_validate(c) if isinstance(c, dict) else c
-                cache_peer_card(conn, peer_username, card_obj)
-            return {"source": "network", "cards": cards}
-    except httpx.RequestError:
-        pass
+    if peer_endpoint:
+        try:
+            resp = client.get(f"{peer_endpoint.rstrip('/')}/v1.1/agents/cards", headers=auth_headers)
+            if resp.status_code == 200:
+                data = resp.json()
+                cards = data.get("cards", [])
+                for c in cards:
+                    card_obj = PublishedAgentCard.model_validate(c) if isinstance(c, dict) else c
+                    cache_peer_card(conn, peer_username, card_obj)
+                return {"source": "network", "cards": cards}
+        except httpx.RequestError:
+            pass
+
+    if relay_url and my_x25519_private_key:
+        from kin.agent_registry.card_sync import request_peer_cards
+
+        request_id = request_peer_cards(
+            conn,
+            owner_username=my_username,
+            owner_private_key=my_private_key,
+            owner_x25519_private_key=my_x25519_private_key,
+            peer_username=peer_username,
+            relay_url=relay_url,
+            http_client=client,
+        )
+        return {"source": "relay_pending", "request_id": request_id, "cards": []}
 
     # Fallback to local cached peer cards
     cur = conn.cursor()
