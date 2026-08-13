@@ -1,5 +1,8 @@
 [CmdletBinding()]
-param([string]$Version = '1.1.0')
+param(
+    [string]$Version = '1.1.0',
+    [Parameter(Mandatory = $true)][string]$DefaultRelayUrl
+)
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -25,6 +28,8 @@ try {
 if (-not $tagVerified) { throw "Tag $tag is not signed by a trusted release key." }
 
 New-Item -ItemType Directory -Force -Path $releaseRoot | Out-Null
+& (Join-Path $PSScriptRoot 'build_windows_product.ps1') -Version $Version -DefaultRelayUrl $DefaultRelayUrl -OutputDirectory $releaseRoot
+if ($LASTEXITCODE -ne 0) { throw 'Windows product artifact build failed.' }
 python -m build --outdir $releaseRoot $nodeRoot
 python -m build --outdir $releaseRoot $relayRoot
 if ($LASTEXITCODE -ne 0) { throw 'Package build failed.' }

@@ -21,6 +21,9 @@ if ($uri.IsLoopback -or $uri.Host -in @('example.invalid', 'relay.example.invali
     throw 'DefaultRelayUrl must be a real non-loopback HTTPS endpoint.'
 }
 if (-not $Candidate) {
+    if ($uri.Host -match '(?i)(\.example|\.invalid|\.localhost|\.test)$') {
+        throw 'Official product builds reject reserved or test relay hostnames.'
+    }
     $status = git -C $repoRoot status --porcelain
     if ($status) { throw 'Official product builds require a clean checkout.' }
     $tag = git -C $repoRoot describe --tags --exact-match 2>$null
