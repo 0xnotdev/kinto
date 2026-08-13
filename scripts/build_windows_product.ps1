@@ -33,7 +33,11 @@ if (-not $Candidate) {
 }
 
 try {
-    [IO.File]::WriteAllText($defaultsPath, (@{default_relay_url=$DefaultRelayUrl.TrimEnd('/'); product_build=$true} | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText($defaultsPath, (@{
+        default_relay_url=$DefaultRelayUrl.TrimEnd('/')
+        product_build=$true
+        candidate_build=[bool]$Candidate
+    } | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
     python -m pip install --disable-pip-version-check pyinstaller==6.16.0
     if ($LASTEXITCODE -ne 0) { throw 'Could not install the pinned product builder.' }
     New-Item -ItemType Directory -Force -Path $outputRoot | Out-Null

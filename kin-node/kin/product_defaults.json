@@ -1,4 +1,5 @@
 {
   "default_relay_url": "",
-  "product_build": false
+  "product_build": false,
+  "candidate_build": false
 }
