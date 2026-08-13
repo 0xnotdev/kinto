@@ -23,17 +23,10 @@ def _atomic_json(path: Path, payload: dict[str, object]) -> None:
 def run_runtime(profile: str, profile_dir: Path) -> int:
     manager = RuntimeManager(profile, profile_dir)
     manager.runtime_dir.mkdir(parents=True, exist_ok=True)
-    while True:
-        try:
-            fd = os.open(manager.lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            break
-        except FileExistsError:
-            pid = manager._read_pid()
-            if pid and manager._pid_running(pid):
-                return 2
-            manager.lock_path.unlink(missing_ok=True)
-    os.write(fd, json.dumps({"pid": os.getpid(), "profile": profile}).encode("utf-8"))
-    os.close(fd)
+    guard = manager.acquire_runtime_guard()
+    if guard is None:
+        return 2
+    _atomic_json(manager.lock_path, {"pid": os.getpid(), "profile": profile})
     app = SimpleNamespace(state=SimpleNamespace(profile_name=profile, db_path=profile_dir / "kin.db"))
     last_successful: str | None = None
     try:
@@ -58,3 +51,4 @@ def run_runtime(profile: str, profile_dir: Path) -> int:
         manager.stop_path.unlink(missing_ok=True)
         manager.lock_path.unlink(missing_ok=True)
         _atomic_json(manager.status_path, {"running": False, "profile": profile, "version": KIN_VERSION})
+        manager.release_runtime_guard(guard)

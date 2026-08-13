@@ -23,6 +23,8 @@ class ProductInstall:
 
 
 class _RuntimeLifecycle(Protocol):
+    def status(self): ...
+    def start(self): ...
     def stop(self, *, wait_seconds: float = 8.0): ...
     def disable_autostart(self) -> None: ...
 
@@ -63,6 +65,7 @@ def install_product(
     *,
     local_app_data: Path | None = None,
     app_data: Path | None = None,
+    runtime: _RuntimeLifecycle | None = None,
     test_mode: bool = False,
 ) -> ProductInstall:
     """Atomically install or upgrade KIN without touching profiles or global Python."""
@@ -71,6 +74,10 @@ def install_product(
     version_dir.mkdir(parents=True, exist_ok=True)
     target = version_dir / "KIN.exe"
     upgraded = (root / "install.json").exists()
+    lifecycle = runtime or RuntimeManager()
+    was_running = bool(upgraded and (runtime is not None or not test_mode) and lifecycle.status().running)
+    if was_running:
+        lifecycle.stop()
     if source_executable.resolve() != target.resolve():
         temp = version_dir / "KIN.exe.new"
         shutil.copy2(source_executable, temp)
@@ -103,7 +110,10 @@ def install_product(
         ]
         for command in commands:
             subprocess.run(command, check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        RuntimeManager().enable_autostart()
+    installed_runtime = RuntimeManager(runtime_executable=target, app_data=app_data)
+    installed_runtime.enable_autostart()
+    if was_running:
+        (lifecycle if runtime is not None else installed_runtime).start()
     return ProductInstall(target, shortcut, manifest, upgraded)
 
 
@@ -116,7 +126,7 @@ def uninstall_product(
     test_mode: bool = False,
 ) -> Path:
     """Remove application integration while preserving identity data by default."""
-    manager = runtime or RuntimeManager()
+    manager = runtime or RuntimeManager(app_data=app_data)
     manager.stop()
     try:
         manager.disable_autostart()
