@@ -8,13 +8,13 @@ Prerequisites: Windows 10 or 11, an ordinary signed-in user account, and interne
 2. Verify the published SHA-256 and publisher signature when one is supplied.
 3. Open the executable.
 
-KIN copies itself to `%LOCALAPPDATA%\KIN\app\1.1.0\KIN.exe`, creates per-user Start menu and `kin://` integration, enables a hidden same-user startup runtime, and opens First Flight. It does not install a machine service or request administrator privileges.
+KIN copies itself to `%LOCALAPPDATA%\KIN\app\1.1.0\KIN.exe`, creates per-user Start menu and `kin://` integration, enables a hidden same-user startup runtime that targets that installed executable (never the downloaded setup file), and opens First Flight. It does not install a machine service or request administrator privileges.
 
 An unsigned candidate built from this branch is for acceptance only. Official release publication still requires the repository's trusted signed-tag gate and any required Windows Authenticode signature.
 
 ## Upgrade
 
-Open the newer signed artifact. KIN atomically installs the new version and updates per-user integration. Identity, contacts, keys, sessions, queued envelopes, artifacts, and settings under `%USERPROFILE%\.kin` are preserved.
+Open the newer signed artifact. KIN stops the old same-user runtime, replaces the installed executable with bounded Windows sharing-violation retry, refreshes per-user integration, and starts the new runtime cleanly. Identity, contacts, keys, agents, sessions, queued envelopes, artifacts, approvals, history, and settings under `%USERPROFILE%\.kin` are preserved.
 
 ## Uninstall
 
