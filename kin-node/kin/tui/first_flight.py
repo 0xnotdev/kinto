@@ -177,7 +177,10 @@ class FirstFlightController:
                 raise ValueError("Create an identity before inviting someone.")
             from cryptography.hazmat.primitives.asymmetric import x25519
             x_private = x25519.X25519PrivateKey.from_private_bytes(load_x25519_private_key(self.profile_name))
-            return create_invite(KinInvite(row[0], row[1], x_private.public_key().public_bytes_raw().hex()))
+            return create_invite(
+                KinInvite(row[0], row[1], x_private.public_key().public_bytes_raw().hex()),
+                load_private_key(self.profile_name),
+            )
         finally:
             conn.close()
 

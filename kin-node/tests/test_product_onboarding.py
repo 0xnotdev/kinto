@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import json
+import base64
+import hashlib
 
 import pytest
+from cryptography.hazmat.primitives.asymmetric import ed25519, x25519
 
 from kin.agent_registry.loader import load_card_file
 from kin.agent_registry.availability import compute_availability
@@ -49,8 +52,13 @@ def test_provider_credential_uses_existing_keychain_and_agent_is_safe_durable(tm
 
 
 def test_invite_is_bounded_non_secret_and_never_creates_trust(tmp_path):
-    invite = KinInvite("alice", "11" * 32, "22" * 32)
-    code = create_invite(invite)
+    private_key = ed25519.Ed25519PrivateKey.generate()
+    invite = KinInvite(
+        "alice",
+        private_key.public_key().public_bytes_raw().hex(),
+        x25519.X25519PrivateKey.generate().public_key().public_bytes_raw().hex(),
+    )
+    code = create_invite(invite, private_key.private_bytes_raw())
     assert parse_invite(code) == invite
     assert "private" not in code
     controller = FirstFlightController("bob", tmp_path / "bob")
@@ -67,6 +75,63 @@ def test_invite_is_bounded_non_secret_and_never_creates_trust(tmp_path):
         assert conn.execute("SELECT COUNT(*) FROM contacts").fetchone()[0] == 0
     finally:
         conn.close()
+
+
+def _rewrite_invite(code: str, **changes: str) -> str:
+    payload = code.removeprefix("kin://pair/").split(".", 1)[0]
+    raw = base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))
+    data = json.loads(raw)
+    aliases = {
+        "x": "x25519_public_key",
+        "ed": "ed25519_public_key",
+        "u": "username",
+        "v": "protocol_version",
+    }
+    for key, value in changes.items():
+        if key == "sig":
+            data["signature"] = value
+        else:
+            data["binding"][aliases[key]] = value
+    modified = json.dumps(data, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    encoded = base64.urlsafe_b64encode(modified).decode("ascii").rstrip("=")
+    checksum = hashlib.sha256(modified).hexdigest()[:16]
+    return f"kin://pair/{encoded}.{checksum}"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"x": "44" * 32},
+        {"ed": "55" * 32},
+        {"u": "mallory"},
+        {"v": "1.2"},
+        {"sig": "66" * 64},
+    ],
+)
+def test_signed_invite_rejects_modified_identity_binding_even_with_recomputed_checksum(change):
+    private_key = ed25519.Ed25519PrivateKey.generate()
+    invite = KinInvite(
+        "alice",
+        private_key.public_key().public_bytes_raw().hex(),
+        x25519.X25519PrivateKey.generate().public_key().public_bytes_raw().hex(),
+    )
+    code = create_invite(invite, private_key.private_bytes_raw())
+
+    with pytest.raises(ValueError, match="malformed, tampered, or unsupported"):
+        parse_invite(_rewrite_invite(code, **change))
+
+
+def test_unsigned_legacy_invite_is_rejected():
+    raw = json.dumps(
+        {"v": "1.1", "u": "alice", "ed": "11" * 32, "x": "22" * 32},
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode("utf-8")
+    payload = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+    checksum = hashlib.sha256(raw).hexdigest()[:16]
+
+    with pytest.raises(ValueError, match="malformed, tampered, or unsupported"):
+        parse_invite(f"kin://pair/{payload}.{checksum}")
 
 
 @pytest.mark.parametrize("code", ["", "not-an-invite", "kin://pair/AAAA.bad", "kin://pair/" + "A" * 5000])
