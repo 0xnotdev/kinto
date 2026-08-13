@@ -3,6 +3,7 @@
 Spec authority: KIN-V1.1-TUI-SYSTEM.md §7.2, §7.3, §14.8 build steps 3-4 (Phase C1 + Phase C2)
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Callable, Dict, List, Optional, Set, Union
@@ -17,7 +18,7 @@ from kin.tui.tokens import get_glyph
 from kin.tui.widgets.lifecycle import LifecycleWidgetMixin, WidgetLifecycleState
 
 
-@dataclass
+@dataclass(slots=True)
 class CoalescedTimelineGroup:
     """Group of consecutive timeline events (coalesced repeated activities or single events)."""
 
@@ -26,6 +27,32 @@ class CoalescedTimelineGroup:
     events: List[UiEvent]
     count: int
     is_coalesced_activity: bool
+
+
+class _SingletonTimelineGroups(Sequence[CoalescedTimelineGroup]):
+    """Lazily project non-coalescing events into cards for bounded rendering."""
+
+    __slots__ = ("_events", "_cache")
+
+    def __init__(self, events: List[UiEvent]) -> None:
+        self._events = events
+        self._cache: dict[int, CoalescedTimelineGroup] = {}
+
+    def __len__(self) -> int:
+        return len(self._events)
+
+    def __getitem__(self, index):
+        if isinstance(index, slice):
+            return [self[item] for item in range(*index.indices(len(self)))]
+        normalized = index if index >= 0 else len(self) + index
+        if normalized < 0 or normalized >= len(self):
+            raise IndexError(index)
+        group = self._cache.get(normalized)
+        if group is None:
+            event = self._events[normalized]
+            group = CoalescedTimelineGroup(event, event, [event], 1, False)
+            self._cache[normalized] = group
+        return group
 
 
 def _parse_now(now: Optional[Union[datetime, str, float]]) -> datetime:
@@ -109,7 +136,8 @@ class ExchangeTimelineWidget(LifecycleWidgetMixin, Static):
         self.live_appended_at_map: Dict[str, datetime] = {}
 
         # Performance memoization cache
-        self._coalesced_groups_cache: Optional[List[CoalescedTimelineGroup]] = None
+        self._coalesced_groups_cache: Optional[Sequence[CoalescedTimelineGroup]] = None
+        self._filtered_event_count = 0
         self._get_coalesced_groups_call_count: int = 0
 
         # FPS & Throttling state (§14.8 Phase C2)
@@ -176,13 +204,34 @@ class ExchangeTimelineWidget(LifecycleWidgetMixin, Static):
     def get_filtered_events(self) -> List[UiEvent]:
         return [e for e in self.events if e.presentation_class in self.allowed_presentation_classes]
 
-    def get_coalesced_groups(self) -> List[CoalescedTimelineGroup]:
+    def get_coalesced_groups(self) -> Sequence[CoalescedTimelineGroup]:
         """Group consecutive events with memoization cache (§14.8 Phase C1/C2)."""
         if self._coalesced_groups_cache is not None:
             return self._coalesced_groups_cache
 
         self._get_coalesced_groups_call_count += 1
         filtered = self.get_filtered_events()
+        self._filtered_event_count = len(filtered)
+
+        # Most production timelines contain no adjacent coalescible activities.
+        # Keep all structured events, but instantiate cards only for the bounded
+        # visible window instead of allocating 10,000 singleton dataclasses/lists.
+        previous: UiEvent | None = None
+        has_coalescible_pair = False
+        for event in filtered:
+            if (
+                previous is not None
+                and event.presentation_class == "activity"
+                and previous.presentation_class == "activity"
+                and previous.actor_username == event.actor_username
+            ):
+                has_coalescible_pair = True
+                break
+            previous = event
+        if not has_coalescible_pair:
+            self._coalesced_groups_cache = _SingletonTimelineGroups(filtered)
+            return self._coalesced_groups_cache
+
         groups: List[CoalescedTimelineGroup] = []
 
         for evt in filtered:
@@ -507,7 +556,7 @@ class ExchangeTimelineWidget(LifecycleWidgetMixin, Static):
 
         now_dt = _parse_now(now)
         down_glyph = self._g("↓")
-        lines = [f"[bold{ok_tag}]Exchange Timeline ({len(groups)} cards / {len(self.get_filtered_events())} events):[/bold{ok_tag}]"]
+        lines = [f"[bold{ok_tag}]Exchange Timeline ({len(groups)} cards / {self._filtered_event_count} events):[/bold{ok_tag}]"]
 
         # Surface fixed off-tail control when reader is off tail (§7.2, §14.8 Phase C1/C2)
         if self.new_events_off_tail_count > 0 and not self.is_at_tail():
