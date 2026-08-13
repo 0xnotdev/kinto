@@ -381,6 +381,12 @@ class KinApp(App[None]):
 
     def on_mount(self) -> None:
         """Load UI preferences on mount and apply saved geometry/preferences."""
+        if os.environ.get("PYTEST_CURRENT_TEST") is None and os.environ.get("KIN_DISABLE_AUTO_RUNTIME") != "1":
+            from kin.runtime.manager import RuntimeManager
+
+            runtime_state = RuntimeManager(self.profile_name, self.profile_dir).ensure()
+            if not runtime_state.running:
+                self.status_bar.status_message = "Network: Offline — work will retry automatically"
         prefs, status_msg = load_ui_preferences(self.profile_name)
         self.prefs = prefs
 

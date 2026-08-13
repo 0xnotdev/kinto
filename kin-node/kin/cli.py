@@ -37,6 +37,63 @@ app = typer.Typer(
     help="KIN — Personal Agent Network",
     no_args_is_help=True,
 )
+runtime_app = typer.Typer(name="runtime", help="Inspect or control the per-user KIN Network runtime.")
+app.add_typer(runtime_app, name="runtime")
+
+
+def _runtime_manager(ctx: typer.Context):
+    from kin.runtime.manager import RuntimeManager
+    root = ctx.find_root().obj
+    return RuntimeManager(root["profile_name"], root["profile_dir"])
+
+
+@runtime_app.command("status")
+def runtime_status(ctx: typer.Context, json_output: bool = typer.Option(False, "--json")) -> None:
+    state = _runtime_manager(ctx).status()
+    if json_output:
+        typer.echo(json.dumps(state.to_dict(), indent=2, sort_keys=True))
+    else:
+        label = "Connected" if state.relay_connected else "Reconnecting" if state.running else "Offline"
+        typer.echo(f"KIN Network: {label}")
+
+
+@runtime_app.command("start")
+def runtime_start(ctx: typer.Context) -> None:
+    state = _runtime_manager(ctx).start()
+    typer.echo("KIN Network runtime started." if state.running else "KIN Network runtime could not start.")
+
+
+@runtime_app.command("stop")
+def runtime_stop(ctx: typer.Context) -> None:
+    _runtime_manager(ctx).stop()
+    typer.echo("KIN Network runtime stopped.")
+
+
+@runtime_app.command("restart")
+def runtime_restart(ctx: typer.Context) -> None:
+    state = _runtime_manager(ctx).restart()
+    typer.echo("KIN Network runtime restarted." if state.running else "KIN Network runtime could not restart.")
+
+
+@runtime_app.command("enable-autostart")
+def runtime_enable_autostart(ctx: typer.Context) -> None:
+    _runtime_manager(ctx).enable_autostart()
+    typer.echo("KIN Network will start when you sign in.")
+
+
+@runtime_app.command("disable-autostart")
+def runtime_disable_autostart(ctx: typer.Context) -> None:
+    _runtime_manager(ctx).disable_autostart()
+    typer.echo("KIN Network sign-in startup disabled.")
+
+
+@runtime_app.command("run", hidden=True)
+def runtime_run(ctx: typer.Context, profile_dir: Path | None = typer.Option(None, "--profile-dir")) -> None:
+    """Run the same-user background loop in the foreground (internal/autostart entry)."""
+    from kin.runtime.supervisor import run_runtime
+
+    root = ctx.find_root().obj
+    raise typer.Exit(run_runtime(root["profile_name"], profile_dir or root["profile_dir"]))
 
 
 def _version_callback(value: bool) -> None:
