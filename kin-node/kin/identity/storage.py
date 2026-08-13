@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import keyring
 
 
@@ -182,6 +183,45 @@ def load_llm_api_key(profile: str, provider: str) -> str:
             f"LLM API key not found for profile: {profile}, provider: {provider}"
         )
     return api_key
+
+
+def delete_llm_api_key(profile: str, provider: str) -> None:
+    _assert_secure_backend()
+    _delete_password_if_present(get_llm_api_key_service(profile, provider), "api_key")
+
+
+def save_provider_readiness(profile: str, provider: str, model: str, validated_at: str) -> None:
+    """Persist non-secret proof that initial provider validation completed."""
+    _assert_secure_backend()
+    payload = json.dumps(
+        {"schema": "kin.provider-readiness/1", "model": model, "validated_at": validated_at},
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+    keyring.set_password(get_llm_api_key_service(profile, provider), "readiness", payload)
+
+
+def load_provider_readiness(profile: str, provider: str) -> dict[str, str] | None:
+    raw = keyring.get_password(get_llm_api_key_service(profile, provider), "readiness")
+    if raw is None:
+        return None
+    try:
+        data = json.loads(raw)
+    except (TypeError, json.JSONDecodeError):
+        return None
+    if (
+        not isinstance(data, dict)
+        or data.get("schema") != "kin.provider-readiness/1"
+        or not isinstance(data.get("model"), str)
+        or not isinstance(data.get("validated_at"), str)
+    ):
+        return None
+    return data
+
+
+def delete_provider_readiness(profile: str, provider: str) -> None:
+    _assert_secure_backend()
+    _delete_password_if_present(get_llm_api_key_service(profile, provider), "readiness")
 
 
 def get_agent_credential_service(profile: str, agent_id: str, purpose: str) -> str:

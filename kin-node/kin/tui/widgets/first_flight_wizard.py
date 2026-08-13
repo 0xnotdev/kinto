@@ -16,6 +16,7 @@ from textual.widgets import Static
 from textual.events import Key
 
 from kin.tui.first_flight import FirstFlightController
+from kin.onboarding.providers import DEFAULT_MODEL_SELECTION, DEFAULT_PROVIDER_SELECTION
 from kin.tui.persistence import UiStatePreferences
 from kin.tui.state import RecoverableError
 from kin.tui.widgets.lifecycle import LifecycleWidgetMixin, WidgetLifecycleState
@@ -152,8 +153,8 @@ class FirstFlightWizardWidget(LifecycleWidgetMixin, Static):
             else:
                 self.advance_step("relay")
         self._prompt("Connect your AI", [
-            ("provider", "Provider (openrouter, openai, or ollama)", False, "openrouter"),
-            ("model", "Model", False, "openrouter/openai/gpt-4o-mini"),
+            ("provider", "Provider (openrouter, openai, or ollama)", False, DEFAULT_PROVIDER_SELECTION),
+            ("model", "Model (use default for the provider preset)", False, DEFAULT_MODEL_SELECTION),
             ("api_key", "API key (enter - for local Ollama)", True, ""),
             ("name", "Agent name", False, "My Agent"),
             ("description", "Description / role", False, "General collaboration"),

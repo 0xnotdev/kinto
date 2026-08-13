@@ -23,7 +23,7 @@ from kin.network.config import resolve_network_config
 from kin.network.directory import register_directory_identity
 from kin.onboarding.agents import create_embedded_agent
 from kin.onboarding.invites import KinInvite, create_invite, parse_invite
-from kin.onboarding.providers import connect_provider
+from kin.onboarding.providers import connect_provider, resolve_provider_model
 from kin.identity.fingerprint import compute_fingerprint
 from kin.identity.keys import derive_key_pair, derive_x25519_key_pair, generate_recovery_phrase
 from kin.identity.setup import verify_phrase_confirmation
@@ -64,6 +64,7 @@ class FirstFlightController:
         profile_dir: Optional[Path] = None,
         *,
         directory_client: Any | None = None,
+        provider_validator: Any | None = None,
     ) -> None:
         self.profile_name = profile_name
         self.profile_dir = profile_dir or (Path.home() / ".kin" / "profiles" / profile_name)
@@ -71,6 +72,7 @@ class FirstFlightController:
         self.db_path = self.profile_dir / "kin.db"
         self.relay_url = resolve_network_config().relay_url
         self.directory_client = directory_client
+        self.provider_validator = provider_validator
 
     def _ensure_db(self) -> sqlite3.Connection:
         conn = open_profile_db(self.db_path)
@@ -163,20 +165,27 @@ class FirstFlightController:
     def connect_ai(self, provider: str, model: str, api_key: str, name: str, description: str) -> Optional[RecoverableError]:
         """Connect a provider and create a real safe embedded agent card."""
         try:
-            preset = connect_provider(self.profile_name, provider, None if api_key == "-" else api_key)
+            resolved_model = resolve_provider_model(provider, model)
+            preset = connect_provider(
+                self.profile_name,
+                provider,
+                None if api_key == "-" else api_key,
+                model=resolved_model,
+                validator=self.provider_validator,
+            )
             create_embedded_agent(
                 profile=self.profile_name,
                 profile_dir=self.profile_dir,
                 name=name,
                 description=description,
                 provider=preset.identifier,
-                model=model or preset.default_model,
+                model=resolved_model,
             )
             return None
-        except Exception as exc:
+        except Exception:
             return RecoverableError(
                 "KIN could not connect this AI.", "No usable agent was created.",
-                "Existing credentials and agents are unchanged.", "Check provider, model, and credential, then retry.", str(exc)
+                "Existing credentials and agents are unchanged.", "Check provider, model, and credential, then retry."
             )
 
     def create_pairing_invite(self) -> str:
