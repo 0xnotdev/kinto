@@ -292,6 +292,29 @@ CREATE TABLE IF NOT EXISTS playbooks (
 );
 """
 
+MIGRATION_0010_SQL = """\
+CREATE TABLE IF NOT EXISTS card_sync_requests (
+    request_id    TEXT PRIMARY KEY,
+    peer_username TEXT NOT NULL,
+    created_at    TEXT NOT NULL,
+    expires_at    TEXT NOT NULL,
+    state         TEXT NOT NULL DEFAULT 'outstanding'
+);
+CREATE INDEX IF NOT EXISTS idx_card_sync_requests_expiry
+    ON card_sync_requests(expires_at, state);
+
+CREATE TABLE IF NOT EXISTS card_sync_seen_controls (
+    peer_username TEXT NOT NULL,
+    request_id    TEXT NOT NULL,
+    control_type  TEXT NOT NULL,
+    seen_at       TEXT NOT NULL,
+    expires_at    TEXT NOT NULL,
+    PRIMARY KEY (peer_username, request_id, control_type)
+);
+CREATE INDEX IF NOT EXISTS idx_card_sync_seen_expiry
+    ON card_sync_seen_controls(expires_at);
+"""
+
 
 def _up_0001(conn: sqlite3.Connection) -> None:
     conn.executescript(MIGRATION_0001_SQL)
@@ -329,6 +352,10 @@ def _up_0009(conn: sqlite3.Connection) -> None:
     conn.executescript(MIGRATION_0009_SQL)
 
 
+def _up_0010(conn: sqlite3.Connection) -> None:
+    conn.executescript(MIGRATION_0010_SQL)
+
+
 ALL_MIGRATIONS: list[Migration] = [
     Migration(version=1, name="v1_baseline", up_sql=MIGRATION_0001_SQL, up_fn=_up_0001),
     Migration(version=2, name="v11_session_records", up_sql=MIGRATION_0002_SQL, up_fn=_up_0002),
@@ -339,6 +366,7 @@ ALL_MIGRATIONS: list[Migration] = [
     Migration(version=7, name="v11_session_budgets", up_sql=MIGRATION_0007_SQL, up_fn=_up_0007),
     Migration(version=8, name="v11_context_pantry_refs", up_sql=MIGRATION_0008_SQL, up_fn=_up_0008),
     Migration(version=9, name="v11_collaboration_depth", up_sql=MIGRATION_0009_SQL, up_fn=_up_0009),
+    Migration(version=10, name="v11_card_sync_replay_state", up_sql=MIGRATION_0010_SQL, up_fn=_up_0010),
 ]
 
 

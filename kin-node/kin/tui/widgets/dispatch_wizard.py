@@ -285,7 +285,10 @@ class DispatchWizardWidget(LifecycleWidgetMixin, Static):
     def open_receiver_agent_picker(self) -> None:
         peer_user = self.controller.draft.peer_username or "alice"
         local_agents, all_peer_agents = get_all_agent_summaries(self.profile_dir)
-        peer_agents = [a for a in all_peer_agents if a.peer_username == peer_user]
+        peer_agents = [
+            a for a in all_peer_agents
+            if a.peer_username == peer_user and a.availability == AgentAvailability.READY
+        ]
 
         prompt_msg = f"Select Peer Agent for @{peer_user}" if peer_agents else f"No Synced Cards for @{peer_user} (Sync Peer Cards First)"
         modal = AgentPickerWidget(agents=peer_agents, prompt=prompt_msg, on_select=self._on_receiver_selected)

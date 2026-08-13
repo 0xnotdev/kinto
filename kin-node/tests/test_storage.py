@@ -54,6 +54,8 @@ EXPECTED_SCHEMA: dict[str, set[str]] = {
     "schema_migrations": {"version", "name", "applied_at", "checksum"},
     "agents": {"agent_id", "name", "adapter_type", "local_card_json", "published_card_json", "enabled", "availability", "created_at", "updated_at", "card_version"},
     "peer_agent_cards": {"peer_username", "agent_id", "card_json", "content_hash", "status", "first_seen_at", "last_seen_at"},
+    "card_sync_requests": {"request_id", "peer_username", "created_at", "expires_at", "state"},
+    "card_sync_seen_controls": {"peer_username", "request_id", "control_type", "seen_at", "expires_at"},
     "sessions": {
         "session_id",
         "type",

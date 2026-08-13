@@ -143,13 +143,17 @@ def get_all_agent_summaries(profile_dir: Path, profile_name: str = "default") ->
                     name = data.get("name", a_id)
                     desc = data.get("description", "")
                     caps = data.get("capabilities", {}).get("tags", [])
-                    stale_mark = " (Stale)" if p_status == "stale" else ""
-                    av_enum = AgentAvailability.READY if p_status != "stale" else AgentAvailability.OFFLINE
-                    reason = "Peer card updated - owner review required" if p_status == "stale" else "Ready to accept work."
+                    state_mark = " (Stale)" if p_status == "stale" else " (Removed)" if p_status == "removed" else ""
+                    av_enum = AgentAvailability.READY if p_status == "fresh" else AgentAvailability.OFFLINE
+                    reason = (
+                        "Peer card updated - owner review required" if p_status == "stale"
+                        else "Peer no longer publishes this agent." if p_status == "removed"
+                        else "Ready to accept work."
+                    )
                     peer_agents.append(
                         AgentCardView(
                             agent_id=a_id,
-                            name=f"{name}{stale_mark}",
+                            name=f"{name}{state_mark}",
                             description=desc,
                             availability=av_enum,
                             readiness_reason=reason,
