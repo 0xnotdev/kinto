@@ -139,6 +139,27 @@ def load_x25519_private_key(profile: str) -> bytes:
         raise SecretNotFoundError(f"Stored X25519 private key is invalid/malformed: {e}")
 
 
+def _delete_password_if_present(service: str, username: str) -> None:
+    """Remove a secret without failing when it is already absent."""
+    if keyring.get_password(service, username) is None:
+        return
+    try:
+        keyring.delete_password(service, username)
+    except keyring.errors.PasswordDeleteError:
+        if keyring.get_password(service, username) is not None:
+            raise
+
+
+def delete_private_key(profile: str) -> None:
+    _assert_secure_backend()
+    _delete_password_if_present(get_private_key_service(profile), "private_key")
+
+
+def delete_x25519_private_key(profile: str) -> None:
+    _assert_secure_backend()
+    _delete_password_if_present(get_x25519_private_key_service(profile), "x25519_private_key")
+
+
 def save_llm_api_key(profile: str, provider: str, api_key: str) -> None:
     """Save the LLM API key to the keychain for the given profile and provider.
 
@@ -166,4 +187,3 @@ def load_llm_api_key(profile: str, provider: str) -> str:
 def get_agent_credential_service(profile: str, agent_id: str, purpose: str) -> str:
     """Return the service name for storing an agent credential for a given profile, agent_id, and purpose."""
     return f"kin-{profile}-agent-{agent_id}-{purpose}"
-

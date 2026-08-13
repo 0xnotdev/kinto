@@ -20,6 +20,7 @@ from kin.agent_registry.loader import load_card_file
 from kin.agent_registry.registry import scan_local_cards
 from kin.cli import open_profile_db
 from kin.network.config import resolve_network_config
+from kin.network.directory import register_directory_identity
 from kin.onboarding.agents import create_embedded_agent
 from kin.onboarding.invites import KinInvite, create_invite, parse_invite
 from kin.onboarding.providers import connect_provider
@@ -28,6 +29,8 @@ from kin.identity.keys import derive_key_pair, derive_x25519_key_pair, generate_
 from kin.identity.setup import verify_phrase_confirmation
 from kin.identity.storage import (
     SecretNotFoundError,
+    delete_private_key,
+    delete_x25519_private_key,
     load_private_key,
     load_x25519_private_key,
     save_private_key,
@@ -55,12 +58,19 @@ class FirstFlightController:
         "complete",
     ]
 
-    def __init__(self, profile_name: str = "default", profile_dir: Optional[Path] = None) -> None:
+    def __init__(
+        self,
+        profile_name: str = "default",
+        profile_dir: Optional[Path] = None,
+        *,
+        directory_client: Any | None = None,
+    ) -> None:
         self.profile_name = profile_name
         self.profile_dir = profile_dir or (Path.home() / ".kin" / "profiles" / profile_name)
         self.profile_dir.mkdir(parents=True, exist_ok=True)
         self.db_path = self.profile_dir / "kin.db"
         self.relay_url = resolve_network_config().relay_url
+        self.directory_client = directory_client
 
     def _ensure_db(self) -> sqlite3.Connection:
         conn = open_profile_db(self.db_path)
@@ -225,26 +235,37 @@ class FirstFlightController:
         try:
             priv_bytes, pub_bytes = derive_key_pair(phrase)
             x_priv_bytes, x_pub_bytes = derive_x25519_key_pair(phrase)
-
-            save_private_key(self.profile_name, priv_bytes)
-            save_x25519_private_key(self.profile_name, x_priv_bytes)
-
-            conn = self._ensure_db()
-            try:
-                conn.execute(
-                    "INSERT OR REPLACE INTO identity (username, public_key, keychain_ref, protocol_version) VALUES (?, ?, ?, ?)",
-                    (username, pub_bytes.hex(), f"kin-{self.profile_name}-private-key", V11_PROTOCOL_VERSION),
-                )
-                conn.commit()
-            finally:
-                conn.close()
-
-            return None
+            registration = register_directory_identity(
+                self.relay_url,
+                username=username,
+                public_key=pub_bytes.hex(),
+                x25519_public_key=x_pub_bytes.hex(),
+                endpoint="",
+                signing_private_key=priv_bytes,
+                client=self.directory_client,
+            )
+            registration.raise_for_status()
+            return self._commit_identity(username, priv_bytes, pub_bytes, x_priv_bytes)
+        except httpx.HTTPStatusError as exc:
+            conflict = exc.response.status_code == 409
+            return RecoverableError(
+                what_happened="That username was claimed before identity setup completed." if conflict else "KIN Network rejected identity registration.",
+                impact="Identity setup did not complete.",
+                preserved="No identity keys or misleading local identity were stored.",
+                next_action="Choose another username and retry." if conflict else "Check KIN Network status and retry.",
+            )
+        except httpx.HTTPError:
+            return RecoverableError(
+                what_happened="KIN Network could not register this identity.",
+                impact="Identity setup did not complete.",
+                preserved="No identity keys or misleading local identity were stored.",
+                next_action="Check KIN Network status and retry.",
+            )
         except Exception as exc:
             return RecoverableError(
-                what_happened=f"Keychain error storing identity keys: {exc}",
+                what_happened="Identity keys could not be stored securely.",
                 impact="Identity keys could not be persisted safely.",
-                preserved="Profile directory remains unchanged.",
+                preserved="Any partial keychain write was rolled back; existing identity state is unchanged.",
                 next_action="Verify keyring service availability and press [Retry].",
             )
 
@@ -262,28 +283,110 @@ class FirstFlightController:
 
             priv_bytes, pub_bytes = derive_key_pair(phrase)
             x_priv_bytes, x_pub_bytes = derive_x25519_key_pair(phrase)
-
-            save_private_key(self.profile_name, priv_bytes)
-            save_x25519_private_key(self.profile_name, x_priv_bytes)
-
             conn = self._ensure_db()
             try:
-                conn.execute(
-                    "INSERT OR REPLACE INTO identity (username, public_key, keychain_ref, protocol_version) VALUES (?, ?, ?, ?)",
-                    (username, pub_bytes.hex(), f"kin-{self.profile_name}-private-key", V11_PROTOCOL_VERSION),
-                )
-                conn.commit()
+                existing = conn.execute("SELECT username FROM identity LIMIT 1").fetchone()
             finally:
                 conn.close()
+            if existing is not None:
+                return RecoverableError(
+                    "This profile already has an identity.", "Restore was not attempted.",
+                    "The existing identity and keys are unchanged.", "Use a new profile for identity restoration."
+                )
 
-            return None
-        except Exception as exc:
+            lookup_url = f"{self.relay_url}/directory/lookup/{username}"
+            response = (
+                self.directory_client.get(lookup_url)
+                if self.directory_client is not None
+                else httpx.get(lookup_url, timeout=15)
+            )
+            if response.status_code == 404:
+                return RecoverableError(
+                    "That username is not registered on KIN Network.", "Restore did not complete.",
+                    "No identity keys or local identity were stored.", "Check the username and recovery phrase, then retry."
+                )
+            response.raise_for_status()
+            registered = response.json()
+            if (
+                registered.get("public_key") != pub_bytes.hex()
+                or registered.get("x25519_public_key") != x_pub_bytes.hex()
+            ):
+                return RecoverableError(
+                    "The recovery phrase does not match that registered identity.", "Restore did not complete.",
+                    "No identity keys or local identity were stored.", "Check both the username and recovery phrase, then retry."
+                )
+            register_directory_identity(
+                self.relay_url,
+                username=username,
+                public_key=pub_bytes.hex(),
+                x25519_public_key=x_pub_bytes.hex(),
+                endpoint=registered.get("endpoint") or "",
+                signing_private_key=priv_bytes,
+                client=self.directory_client,
+            )
+
+            return self._commit_identity(username, priv_bytes, pub_bytes, x_priv_bytes)
+        except httpx.HTTPError:
             return RecoverableError(
-                what_happened=f"Identity restoration failed: {exc}",
+                what_happened="KIN Network could not safely verify this identity.",
+                impact="Identity restoration did not complete.",
+                preserved="No identity keys or misleading local identity were stored.",
+                next_action="Check KIN Network status and retry.",
+            )
+        except Exception:
+            return RecoverableError(
+                what_happened="Identity restoration failed safely.",
                 impact="Identity could not be restored.",
-                preserved="Key storage remains unchanged.",
+                preserved="Existing key storage and identity state remain unchanged.",
                 next_action="Verify mnemonic accuracy and press [Retry].",
             )
+
+    def _commit_identity(
+        self, username: str, private_key: bytes, public_key: bytes, x25519_private_key: bytes
+    ) -> Optional[RecoverableError]:
+        """Commit keychain and SQLite identity state with compensating rollback."""
+        conn = self._ensure_db()
+        try:
+            if conn.execute("SELECT 1 FROM identity LIMIT 1").fetchone() is not None:
+                return RecoverableError(
+                    "This profile already has an identity.", "Identity setup was stopped.",
+                    "The existing identity and keys are unchanged.", "Use a different profile."
+                )
+        finally:
+            conn.close()
+
+        try:
+            previous_private = load_private_key(self.profile_name)
+        except SecretNotFoundError:
+            previous_private = None
+        try:
+            previous_x25519 = load_x25519_private_key(self.profile_name)
+        except SecretNotFoundError:
+            previous_x25519 = None
+
+        conn = self._ensure_db()
+        try:
+            save_private_key(self.profile_name, private_key)
+            save_x25519_private_key(self.profile_name, x25519_private_key)
+            conn.execute(
+                "INSERT INTO identity (username, public_key, keychain_ref, protocol_version) VALUES (?, ?, ?, ?)",
+                (username, public_key.hex(), f"kin-{self.profile_name}-private-key", V11_PROTOCOL_VERSION),
+            )
+            conn.commit()
+            return None
+        except Exception:
+            conn.rollback()
+            if previous_private is None:
+                delete_private_key(self.profile_name)
+            else:
+                save_private_key(self.profile_name, previous_private)
+            if previous_x25519 is None:
+                delete_x25519_private_key(self.profile_name)
+            else:
+                save_x25519_private_key(self.profile_name, previous_x25519)
+            raise
+        finally:
+            conn.close()
 
     def connect_agent_card(self, card_path: Path) -> Optional[RecoverableError]:
         """Import an agent card YAML into the profile's local agent registry (§14.6)."""
