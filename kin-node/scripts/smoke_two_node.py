@@ -79,7 +79,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--protocol",
-        choices=("m0", "v11", "v11-phase-b"),
+        choices=("m0", "v11", "v11-phase-b", "product"),
         default="m0",
         help="Protocol lifecycle to exercise after the shared real-node setup.",
     )
@@ -88,16 +88,27 @@ def main() -> None:
     harness = TwoNodeSmokeHarness(enable_v11=args.protocol in {"v11", "v11-phase-b"})
     failed = False
     try:
-        harness.start()
-        if args.protocol == "v11":
+        if args.protocol == "product":
+            evidence = harness.run_product_lifecycle()
+            print(
+                "SMOKE PRODUCT: relay_only=True, public_endpoints=0, "
+                f"session_id={evidence['session_id']}, final_events={evidence['alice_final']['event_count']}, "
+                f"offline_events={evidence['second_arrival']['event_count']}, duplicate_events=0, "
+                f"alice_export={evidence['alice_export']['sha256']}, bob_export={evidence['bob_export']['sha256']}"
+            )
+            print("PASS: fresh-user relay-only product lifecycle succeeded!")
+        elif args.protocol == "v11":
+            harness.start()
             evidence = harness.run_v11_lifecycle()
             _print_v11_evidence(evidence)
             print("PASS: V1.1 two-node session lifecycle over real sockets succeeded!")
         elif args.protocol == "v11-phase-b":
+            harness.start()
             evidence = harness.run_v11_phase_b()
             _print_phase_b_evidence(evidence)
             print("PASS: V1.1 Phase B relay, restart, expiry, and artifact gates succeeded!")
         else:
+            harness.start()
             evidence = harness.run_legacy_task_lifecycle()
             print(f"SMOKE: Created task_id -> {evidence['task_id']}", file=sys.stderr)
             print(f"SMOKE: Bob's drafted tasks content:\n{evidence['bob_tasks']}", file=sys.stderr)

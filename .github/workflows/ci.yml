@@ -68,6 +68,25 @@ jobs:
           KIN_UNSAFE_TEST_KEYRING: '1'
         run: python -m pytest -q -m smoke
 
+  windows-product:
+    name: Self-contained Windows product install smoke
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: kin-node/pyproject.toml
+      - name: Install build environment
+        run: python -m pip install -e "./kin-node[dev,product]"
+      - name: Build candidate with validated release-time relay configuration
+        shell: pwsh
+        run: ./scripts/build_windows_product.ps1 -Candidate -DefaultRelayUrl https://relay.candidate.test -OutputDirectory product-ci
+      - name: Prove self-contained install, First Flight, runtime, upgrade, and safe uninstall
+        shell: pwsh
+        run: '& .\product-ci\KIN-Setup-1.1.0.exe --product-smoke'
+
   packaging:
     name: Build and clean-wheel install (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

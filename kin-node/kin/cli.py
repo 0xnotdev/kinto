@@ -148,6 +148,9 @@ def get_profile_relay_url(profile_dir: Path, explicit: str | None = None) -> str
 
 def register_identity_endpoint(conn, profile_name: str, endpoint: str) -> None:
     """Publish the active endpoint without ever changing identity keys."""
+    publishable = normalize_public_endpoint(endpoint)
+    if publishable is None:
+        raise typer.BadParameter("A public endpoint must be a remotely reachable HTTPS URL.")
     row = conn.execute("SELECT username, public_key FROM identity LIMIT 1").fetchone()
     if row is None:
         raise typer.BadParameter("Identity is not initialized. Run 'kin pair' first.")
@@ -158,13 +161,10 @@ def register_identity_endpoint(conn, profile_name: str, endpoint: str) -> None:
     x_public = x25519.X25519PrivateKey.from_private_bytes(x_private).public_key().public_bytes_raw().hex()
     response = httpx.post(
         f"{get_relay_url(conn)}/directory/register",
-        json={"username": username, "public_key": public_key, "x25519_public_key": x_public, "endpoint": endpoint},
+        json={"username": username, "public_key": public_key, "x25519_public_key": x_public, "endpoint": publishable},
         timeout=15,
     )
     response.raise_for_status()
-    publishable = normalize_public_endpoint(endpoint)
-    if publishable is None:
-        raise typer.BadParameter("A public endpoint must be a remotely reachable HTTPS URL.")
     set_setting(conn, "public_endpoint", publishable)
 
 
